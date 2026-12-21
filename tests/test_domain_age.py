@@ -166,15 +166,43 @@ class CacheTests(unittest.TestCase):
             self.assertEqual(again.created, "2005-06-07")
             self.assertEqual(resolver_calls, ["example.com"])
 
-            # After the 30-day TTL it refreshes again.
-            later = datetime(2020, 3, 1, tzinfo=timezone.utc)
+            # Successful lookups are immutable and never refreshed, even years later.
+            later = datetime(2030, 3, 1, tzinfo=timezone.utc)
             _result, refreshed = lookup_with_cache(
                 "example.com", reloaded, now=later, resolver=resolver
             )
-            self.assertTrue(refreshed)
-            self.assertEqual(len(resolver_calls), 2)
+            self.assertFalse(refreshed)
+            self.assertEqual(len(resolver_calls), 1)
 
-    def test_offline_uses_stale_cache_or_reports_missing(self):
+    def test_error_entries_retry_after_one_day(self):
+        cache = {
+            "domains": {
+                "broken.example": {
+                    "domain": "broken.example",
+                    "status": "error",
+                    "created": None,
+                    "checked_at": "2026-01-01T00:00:00Z",
+                }
+            }
+        }
+        calls = []
+
+        def resolver(domain):
+            calls.append(domain)
+            return DomainLookup(domain, "ok", "2020-01-01", "whois", "", "2026-01-03T00:00:00Z")
+
+        same_day = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+        cached = get_cached_lookup("broken.example", cache, now=same_day)
+        self.assertEqual(cached.status, "error")
+        later = datetime(2026, 1, 3, tzinfo=timezone.utc)
+        result, refreshed = lookup_with_cache(
+            "broken.example", cache, now=later, resolver=resolver
+        )
+        self.assertTrue(refreshed)
+        self.assertEqual(result.created, "2020-01-01")
+        self.assertEqual(calls, ["broken.example"])
+
+    def test_offline_uses_cache_or_reports_missing(self):
         cache = {
             "domains": {
                 "example.com": {
@@ -186,9 +214,8 @@ class CacheTests(unittest.TestCase):
             }
         }
         now = datetime(2026, 1, 1, tzinfo=timezone.utc)
-        stale = get_cached_lookup("example.com", cache, now=now, allow_stale=True)
-        self.assertEqual(stale.created, "2000-01-01")
-        self.assertIsNone(get_cached_lookup("example.com", cache, now=now))
+        fresh = get_cached_lookup("example.com", cache, now=now)
+        self.assertEqual(fresh.created, "2000-01-01")
         result, refreshed = lookup_with_cache(
             "other.com", cache, now=now, offline=True
         )

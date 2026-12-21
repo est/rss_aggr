@@ -335,9 +335,10 @@ python -m src.domain_audit --offline
 域名统计篇数、中位正文长度、`assess_article` 垃圾命中率，计算年龄与这些指标的
 Spearman 秩相关，并按年龄分桶。WHOIS 用纯 Python socket 查 43 端口（不依赖系统
 `whois` 命令，GitHub Actions 可直接跑），失败时回退 RDAP；`github.io`、`pages.dev`
-等共享托管平台会单独标记并排除年龄统计。结果缓存在 `.whois-cache.json`，支持
-`--offline` 离线复用；报告只观察，不自动隐藏文章。CI 由 `domain-audit.yml` 每周
-定时/手动执行并上传 artifact。
+等共享托管平台会单独标记并排除年龄统计。成功查询结果永久缓存在
+`.whois-cache.json`（不会每次重查；只有失败结果 1 天后重试），支持 `--offline`
+离线复用；报告只观察，不自动隐藏文章。CI 由 `domain-audit.yml` 每周定时/手动
+执行并上传 artifact。
 
 与现有质量体系的关系：域名年龄**不用于自动过滤**（老域名也可能是搬运站），只
 作为源级审计上下文。`src.domain_audit` 和 `src.quality audit` 共用同一份

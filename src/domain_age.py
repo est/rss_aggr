@@ -28,7 +28,10 @@ DEFAULT_WHOIS_PORT = 43
 DEFAULT_TIMEOUT = 8.0
 DEFAULT_RDAP_TIMEOUT = 10.0
 MAX_RESPONSE_BYTES = 128 * 1024
-CACHE_TTL_OK = timedelta(days=30)
+# A domain's creation date is immutable (ignoring rare expiry/re-registration),
+# so successful lookups and shared-hosting classifications are cached without
+# expiry.  Only failed lookups expire and retry after a day.
+CACHE_TTL_OK = None
 CACHE_TTL_ERROR = timedelta(days=1)
 
 IANA_WHOIS_SERVER = "whois.iana.org"
@@ -487,8 +490,17 @@ def save_cache(path: str | Path, cache: dict) -> None:
             pass
 
 
-def _cache_entry_fresh(entry: dict, now: datetime, *, ttl_ok: timedelta,
-                       ttl_error: timedelta) -> bool:
+def _cache_entry_fresh(
+    entry: dict,
+    now: datetime,
+    *,
+    ttl_ok: timedelta | None,
+    ttl_error: timedelta,
+) -> bool:
+    if entry.get("status") in ("ok", "skipped"):
+        # Immutable facts: never re-query a successful/skipped entry.
+        if ttl_ok is None:
+            return True
     checked = str(entry.get("checked_at") or "").strip().replace("Z", "+00:00")
     try:
         dt = datetime.fromisoformat(checked)
@@ -496,7 +508,9 @@ def _cache_entry_fresh(entry: dict, now: datetime, *, ttl_ok: timedelta,
         return False
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    ttl = ttl_ok if entry.get("status") == "ok" else ttl_error
+    ttl = ttl_ok if entry.get("status") in ("ok", "skipped") else ttl_error
+    if ttl is None:
+        return True
     return now - dt < ttl and now >= dt - timedelta(minutes=5)
 
 

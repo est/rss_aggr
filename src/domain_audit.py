@@ -269,6 +269,8 @@ def audit_domains(
 
     refreshed = 0
     if misses and not offline:
+        from concurrent.futures import as_completed
+
         def resolve(domain: str) -> DomainLookup:
             try:
                 if resolver is not None:
@@ -292,11 +294,23 @@ def audit_domains(
                     checked_at=now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 )
 
+        cache_dirty = 0
         with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
-            for domain, result in zip(misses, pool.map(resolve, misses)):
+            futures = {pool.submit(resolve, domain): domain for domain in misses}
+            for future in as_completed(futures):
+                domain = futures[future]
+                result = future.result()
                 lookups[domain] = result
                 cache.setdefault("domains", {})[domain] = result.to_dict()
                 refreshed += 1
+                cache_dirty += 1
+                # Persist partial progress so a killed/slow run never loses
+                # expensive WHOIS answers that already succeeded.
+                if cache_dirty >= 20:
+                    save_cache(cache_path, cache)
+                    cache_dirty = 0
+        if cache_dirty:
+            save_cache(cache_path, cache)
     elif misses:
         for domain in misses:
             lookups[domain] = DomainLookup(
@@ -306,7 +320,7 @@ def audit_domains(
                 checked_at=now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
             )
 
-    if refreshed:
+    if refreshed and not (misses and not offline):
         save_cache(cache_path, cache)
 
     domain_report: list[dict] = []
