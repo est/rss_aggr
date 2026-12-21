@@ -205,6 +205,7 @@ skip_prompt = "标题以 TIL 开头就设为 skip"
 |----------|------|--------|
 | `collect.yml` | 每 6 小时 + 手动 | 恢复 cache/data → 抓取 → 清洗归档 → AI 分类（默认 no-op）→ 确定性清理历史垃圾（`--curate`）→ 清理 → 报告 → 渲染 → 校验契约（结果写入 health.json）→ 发布 health.json/部署 Pages → 失败时标红 → 保存 cache → 约每 20 小时一次 data 快照 |
 | `sync-feeds.yml` | 每周一 + 手动 | 跑 lint/test 后同步外部源列表，只提交 `feeds.toml`（有源错误时不写文件） |
+| `domain-audit.yml` | 每周一 + 手动 | 从 `data` 分支读取归档，WHOIS/RDAP 查域名注册时间并输出域名年龄质量审计报告（artifact + summary，缓存 `.whois-cache.json`） |
 | `ci.yml` | push main / PR | 运行 ruff + pytest，避免未测试改动进入 main |
 
 首次运行如果没有 `data` 分支（或 `data` 只有 ADR-016 布局）：
@@ -295,6 +296,13 @@ python -m src.quality audit --archive archive --feeds feeds \
 # 历史归档清理：先 dry-run 看数量，确认后加 --apply 写 skip annotation
 python -m src.quality curate --archive archive --feeds feeds
 python -m src.quality curate --archive archive --feeds feeds --apply
+
+# 域名年龄审计：WHOIS/RDAP 取注册时间，与质量指标做相关性分析（只读）
+python -m src.domain_audit --archive archive --feeds feeds \
+  --cache .whois-cache.json --out domain-audit.md --json-out domain-audit.json
+# 只看最近 7 天，或只用已有缓存离线跑
+python -m src.domain_audit --since 2026-12-15 --until 2026-12-21
+python -m src.domain_audit --offline
 ```
 
 ## 内容质量整理（确定性，无 AI）
@@ -317,6 +325,16 @@ python -m src.quality curate --archive archive --feeds feeds --apply
    <500 字）供人工确认是否在 `feeds.toml` 设 `skip = true`；不会自动改
    `feeds.toml`。`is_aggregator` 旧状态里可能残留历史误报，每次成功抓取会
    刷新清除；该标记目前仍不作为隔离依据。
+
+### 域名年龄审计（WHOIS，无 AI）
+
+`src.domain_audit` 用域名注册时间和归档质量指标做只读相关性分析：按文章链接
+域名统计篇数、中位正文长度、`assess_article` 垃圾命中率，计算年龄与这些指标的
+Spearman 秩相关，并按年龄分桶。WHOIS 用纯 Python socket 查 43 端口（不依赖系统
+`whois` 命令，GitHub Actions 可直接跑），失败时回退 RDAP；`github.io`、`pages.dev`
+等共享托管平台会单独标记并排除年龄统计。结果缓存在 `.whois-cache.json`，支持
+`--offline` 离线复用；报告只观察，不自动隐藏文章。CI 由 `domain-audit.yml` 每周
+定时/手动执行并上传 artifact。
 
 `full_text_mode` 仍默认 `off`；开启 `short` 时只接受明显更长的提取结果
 （≥300 字、比原文多 ≥150 字且 ≥1.5 倍，跳过工具/导航 URL），不会用短结果

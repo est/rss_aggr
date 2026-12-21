@@ -538,3 +538,18 @@ gh cache delete <cache-id>
 ```
 
 不要尝试把 cache 下载后手工合并进 `data`；需要长期保留的内容必须走 `data` 快照。
+
+## 12. 域名年龄审计（Domain Age Audit）
+
+`Domain Age Audit` workflow 每周一运行，也可在 Actions 页面手动触发（支持填
+`since` / `until`，格式 `YYYY-MM-DD`）。它只读 `data` 分支，不修改归档。
+
+- 查不到注册时间的域名会以 `status=error` 写进报告，并在 `.whois-cache.json`
+  里缓存失败结果 1 天；网络恢复后下次自动重试。
+- `github.io`、`pages.dev` 等共享托管后缀会标记 `shared_hosting=true`，
+  不计入年龄分桶和相关性的 `n`，避免拿平台注册时间当博客年龄。
+- 想本地复现：检出 `data` 分支后运行
+  `python -m src.domain_audit --archive <data>/archive --feeds <data>/feeds --cache .whois-cache.json --out domain-audit.md --json-out domain-audit.json`；
+  没有网络时加 `--offline` 只用已有缓存。
+- workflow 失败时先看是数据分支 checkout 失败还是审计步骤异常；WHOIS 单域名
+  失败不会让 job 失败，只有脚本/依赖/数据读取错误才会。

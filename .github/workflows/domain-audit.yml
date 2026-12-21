@@ -1,0 +1,90 @@
+name: Domain Age Audit
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      since:
+        description: "Only include articles published on/after YYYY-MM-DD"
+        type: string
+        default: ""
+      until:
+        description: "Only include articles published on/before YYYY-MM-DD"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Checkout data branch
+        uses: actions/checkout@v7
+        with:
+          ref: data
+          path: data-branch
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Restore WHOIS cache
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .whois-cache.json
+          key: whois-cache-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            whois-cache-
+
+      - name: Audit domain ages
+        env:
+          SINCE: ${{ inputs.since }}
+          UNTIL: ${{ inputs.until }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ -n "${SINCE}" ]; then
+            args+=(--since "${SINCE}")
+          fi
+          if [ -n "${UNTIL}" ]; then
+            args+=(--until "${UNTIL}")
+          fi
+          python -m src.domain_audit \
+            --archive data-branch/archive \
+            --feeds data-branch/feeds \
+            --cache .whois-cache.json \
+            --workers 4 \
+            --timeout 8 \
+            --out domain-audit.md \
+            --json-out domain-audit.json \
+            --summary \
+            "${args[@]}"
+
+      - name: Upload domain audit report
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: domain-age-audit
+          path: |
+            domain-audit.md
+            domain-audit.json
+          if-no-files-found: warn
+
+      - name: Save WHOIS cache
+        if: always() && hashFiles('.whois-cache.json') != ''
+        uses: actions/cache/save@v6
+        with:
+          path: .whois-cache.json
+          key: whois-cache-${{ github.run_id }}-${{ github.run_attempt }}
