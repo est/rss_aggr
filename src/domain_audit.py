@@ -387,6 +387,15 @@ def audit_domains(
             [row[0] for row in paired], [row[2] for row in paired]
         ),
     }
+    review_candidates = [
+        item
+        for item in domain_report
+        if item["age_days"] is not None
+        and item["age_days"] < 365
+        and not item["shared_hosting"]
+        and item["articles"] >= 3
+    ]
+    review_candidates.sort(key=lambda item: (-item["articles"], item["age_days"]))
     domain_report.sort(key=lambda item: (item["age_days"] is None, -(item["age_days"] or 0)))
 
     return {
@@ -409,6 +418,8 @@ def audit_domains(
         ),
         "correlation": correlation,
         "age_buckets": buckets,
+        "review_candidate_count": len(review_candidates),
+        "review_candidates": review_candidates,
         "domains": domain_report,
     }
 
@@ -434,6 +445,7 @@ def _render_markdown(report: dict) -> str:
             f"| Lookup ok / error | {report['lookup_ok']} / {report['lookup_errors']} |",
             f"| Shared-hosting domains (age excluded) | {report['shared_hosting_domains']} |",
             f"| Fresh WHOIS/RDAP lookups | {report['lookups_refreshed']} |",
+            f"| Review candidates (young + >=3 articles) | {report.get('review_candidate_count', 0)} |",
             f"| Spearman: age vs flagged ratio | {_fmt_corr(corr.get('spearman_age_vs_flagged_ratio'))} (n={corr.get('n', 0)}) |",
             f"| Spearman: age vs median body chars | {_fmt_corr(corr.get('spearman_age_vs_median_body_chars'))} |",
             "",
@@ -447,6 +459,21 @@ def _render_markdown(report: dict) -> str:
         lines.append(
             f"| {row['bucket']} | {row['domains']} | {row['articles']} | "
             f"{row['flagged']} | {row['flagged_ratio']:.1%} | {row['median_body_chars']} |"
+        )
+    lines.extend(
+        [
+            "",
+            "## Review candidates (young domain <1y, >=3 articles; weak signal only)",
+            "",
+            "| Articles | Age (days) | Domain | Flagged | Median chars | Feeds |",
+            "|----------|-------------|--------|---------|--------------|-------|",
+        ]
+    )
+    for item in report.get("review_candidates") or []:
+        lines.append(
+            f"| {item['articles']} | {item['age_days']} | {_esc(item['domain'])} | "
+            f"{item['flagged_ratio']:.1%} | {item['median_body_chars']} | "
+            f"{_esc(', '.join(item['feeds']))} |"
         )
     lines.extend(
         [

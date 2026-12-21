@@ -553,3 +553,6 @@ gh cache delete <cache-id>
   没有网络时加 `--offline` 只用已有缓存。
 - workflow 失败时先看是数据分支 checkout 失败还是审计步骤异常；WHOIS 单域名
   失败不会让 job 失败，只有脚本/依赖/数据读取错误才会。
+- 与质量审计联动：把 `.whois-cache.json` 放在工作区或显式传
+  `python -m src.quality audit --whois-cache <cache>`，报告会多出域名年龄列和
+  “Young high-volume feeds” 复核列表；这不会改变 `--curate` 的隐藏结果。

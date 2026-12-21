@@ -22,6 +22,13 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from src import md_archive
+from src.domain_age import (
+    age_days,
+    domain_from_url,
+    get_cached_lookup,
+    is_shared_hosting,
+    load_cache,
+)
 
 # Exact title matches (casefolded) for utility / navigation pages. A match is
 # only treated as junk when the body is short as well (see NAV_MAX_BODY_CHARS),
@@ -505,16 +512,29 @@ def audit_archive(
     feeds_config: str | Path | None = "feeds.toml",
     *,
     skip_roundups: bool = True,
+    whois_cache: str | Path | None = None,
 ) -> dict:
-    """Build a deterministic quality report over the archived feed indexes."""
+    """Build a deterministic quality report over the archived feed indexes.
+
+    When ``whois_cache`` points at a readable domain-age cache (produced by
+    ``src.domain_audit``), feed rows are enriched with registration age and a
+    small review list of young high-volume domains.  No network or filtering
+    happens here; missing/stale cache entries are simply left blank.
+    """
     archive_root = _archive_root(archive)
     feeds_dir = Path(feeds)
     titles = _load_feed_titles(feeds_config)
     cache: dict[Path, bytes | None] = {}
+    whois_data: dict = {"domains": {}}
+    whois_cache_path = Path(whois_cache) if whois_cache else None
+    if whois_cache_path is not None and whois_cache_path.is_file():
+        whois_data = load_cache(whois_cache_path)
+    now = datetime.now(timezone.utc)
     reason_by_feed: dict[str, dict] = defaultdict(lambda: {"title": "", "url": "", "reasons": Counter()})
     lengths: dict[str, list[int]] = defaultdict(list)
     feed_titles: dict[str, str] = {}
     feed_urls: dict[str, str] = {}
+    feed_sites: dict[str, str] = {}
     total = 0
     by_reason: Counter = Counter()
     short_notes = 0
@@ -532,6 +552,7 @@ def audit_archive(
             feed_title = titles.get(feed_url) or str(header.get("title") or feed_id)
             feed_titles[feed_id] = feed_title
             feed_urls[feed_id] = feed_url
+            feed_sites[feed_id] = str(header.get("site_url") or "") or feed_url
             for record in records:
                 if str(record.get("kind") or "article") != "article":
                     continue
@@ -555,6 +576,7 @@ def audit_archive(
 
     feeds_report = []
     low_yield = []
+    young_high_volume = []
     for feed_id, lens in lengths.items():
         count = len(lens)
         if not count:
@@ -563,6 +585,20 @@ def audit_archive(
         short_ratio = sum(1 for length in lens if length < 500) / count
         reasons = reason_by_feed[feed_id]["reasons"]
         flagged = sum(reasons.values())
+        domain = domain_from_url(feed_sites.get(feed_id, ""))
+        shared = is_shared_hosting(domain) if domain else False
+        domain_created = None
+        domain_age = None
+        domain_status = ""
+        if domain:
+            entry = get_cached_lookup(
+                domain, whois_data, now=now, allow_stale=True
+            )
+            if entry is not None:
+                domain_status = entry.status
+                domain_created = entry.created
+                if entry.status == "ok" and not shared:
+                    domain_age = age_days(entry.created, now=now)
         item = {
             "feed_id": feed_id,
             "title": feed_titles.get(feed_id, feed_id),
@@ -572,21 +608,41 @@ def audit_archive(
             "short_ratio": round(short_ratio, 3),
             "flagged": flagged,
             "reasons": dict(sorted(reasons.items())),
+            "domain": domain,
+            "domain_created": domain_created,
+            "domain_age_days": domain_age,
+            "domain_shared_hosting": shared,
+            "domain_status": domain_status,
         }
         feeds_report.append(item)
         if count >= 5 and short_ratio >= 0.9:
             low_yield.append(item)
+        if (
+            count >= 3
+            and domain_age is not None
+            and domain_age < 365
+            and not shared
+        ):
+            young_high_volume.append(item)
 
     feeds_report.sort(key=lambda item: (item["median_body_chars"], -item["articles"]))
     low_yield.sort(key=lambda item: (-item["articles"], item["median_body_chars"]))
+    young_high_volume.sort(key=lambda item: (-item["articles"], item["median_body_chars"]))
+    generated_at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
-        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generated_at": generated_at,
         "records": total,
         "by_reason": dict(sorted(by_reason.items())),
         "short_notes_kept": short_notes,
         "low_yield_feed_count": len(low_yield),
         "low_yield_article_count": sum(item["articles"] for item in low_yield),
         "low_yield_feeds": low_yield,
+        "whois_cache_loaded": bool(whois_data.get("domains")),
+        "feeds_with_domain_age": sum(
+            1 for item in feeds_report if item["domain_age_days"] is not None
+        ),
+        "young_high_volume_feed_count": len(young_high_volume),
+        "young_high_volume_feeds": young_high_volume,
         "feeds": feeds_report,
     }
 
@@ -609,18 +665,37 @@ def _render_audit_markdown(report: dict) -> str:
             f"| Short notes kept (<100 chars, not junk) | {report['short_notes_kept']} |",
             f"| Low-yield feeds (n>=5, >=90% <500 chars) | {report['low_yield_feed_count']} |",
             f"| Articles in low-yield feeds | {report['low_yield_article_count']} |",
+            f"| Feeds with domain age (WHOIS cache) | {report.get('feeds_with_domain_age', 0)} |",
+            f"| Young high-volume review candidates | {report.get('young_high_volume_feed_count', 0)} |",
             "",
             "## Low-yield feeds (review for whole-feed skip)",
             "",
-            "| Articles | Median chars | <500 ratio | Flagged | Feed | URL |",
-            "|----------|--------------|------------|---------|------|-----|",
+            "| Articles | Median chars | <500 ratio | Flagged | Domain age (d) | Feed | URL |",
+            "|----------|--------------|------------|---------|----------------|------|-----|",
         ]
     )
     for item in report.get("low_yield_feeds") or []:
         title = str(item["title"]).replace("|", "\\|")
+        age = item.get("domain_age_days")
+        age_text = "—" if age is None else str(age)
         lines.append(
             f"| {item['articles']} | {item['median_body_chars']} | "
-            f"{item['short_ratio']:.0%} | {item['flagged']} | {title} | {item['url']} |"
+            f"{item['short_ratio']:.0%} | {item['flagged']} | {age_text} | {title} | {item['url']} |"
+        )
+    lines.extend(
+        [
+            "",
+            "## Young high-volume feeds (weak review signal, not auto-hidden)",
+            "",
+            "| Articles | Domain age (d) | Domain | Feed | URL |",
+            "|----------|----------------|--------|------|-----|",
+        ]
+    )
+    for item in report.get("young_high_volume_feeds") or []:
+        title = str(item["title"]).replace("|", "\\|")
+        lines.append(
+            f"| {item['articles']} | {item['domain_age_days']} | "
+            f"{item.get('domain') or '—'} | {title} | {item['url']} |"
         )
     lines.append("")
     return "\n".join(lines)
@@ -632,6 +707,7 @@ def _cmd_audit(args) -> int:
         args.feeds,
         args.feeds_config or None,
         skip_roundups=not args.no_skip_roundups,
+        whois_cache=args.whois_cache or None,
     )
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
@@ -645,7 +721,8 @@ def _cmd_audit(args) -> int:
     print(
         f"Audited {report['records']} article(s): {flagged} flagged "
         f"({report['by_reason']}), {report['short_notes_kept']} short note(s) kept, "
-        f"{report['low_yield_feed_count']} low-yield feed(s)",
+        f"{report['low_yield_feed_count']} low-yield feed(s), "
+        f"{report.get('young_high_volume_feed_count', 0)} young high-volume feed(s)",
         flush=True,
     )
     return 0
@@ -688,6 +765,11 @@ def build_parser() -> argparse.ArgumentParser:
     audit_parser.add_argument("--feeds-config", default="feeds.toml")
     audit_parser.add_argument("--out", default="", help="write Markdown report")
     audit_parser.add_argument("--json-out", default="", help="write JSON report")
+    audit_parser.add_argument(
+        "--whois-cache",
+        default=".whois-cache.json",
+        help="optional domain-age cache generated by src.domain_audit (offline enrichment)",
+    )
     audit_parser.add_argument(
         "--no-skip-roundups", action="store_true", help="do not count link roundups"
     )

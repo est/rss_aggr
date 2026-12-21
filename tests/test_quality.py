@@ -1,5 +1,7 @@
+import json
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from src import md_archive
@@ -247,6 +249,67 @@ class CurateArchiveTests(unittest.TestCase):
             self.assertEqual(report["by_reason"], {"empty_body": 1})
             self.assertEqual(report["short_notes_kept"], 5)
             self.assertEqual(report["low_yield_feed_count"], 1)
+            self.assertEqual(report["feeds_with_domain_age"], 0)
+            self.assertEqual(report["young_high_volume_feed_count"], 0)
+
+    def test_audit_enriches_feed_with_whois_cache_and_review_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_root = Path(tmp) / "archive"
+            feeds_dir = Path(tmp) / "feeds"
+            records = md_archive.append_articles(
+                tmp,
+                [
+                    (
+                        _meta(
+                            guid=f"g-{index}",
+                            link=f"https://new.example.com/{index}",
+                            title=f"T{index}",
+                        ),
+                        "Substantive personal article content. " * 20 + "\n",
+                    )
+                    for index in range(3)
+                ],
+            )
+            feed_meta = dict(_feed_meta(), site_url="https://new.example.com")
+            md_archive.append_feed_records(feeds_dir, feed_meta, records)
+            created = (
+                datetime.now(timezone.utc).date() - timedelta(days=30)
+            ).isoformat()
+            cache_path = Path(tmp) / "whois.json"
+            cache_path.write_text(
+                json.dumps(
+                    {
+                        "v": 1,
+                        "domains": {
+                            "example.com": {
+                                "domain": "example.com",
+                                "status": "ok",
+                                "created": created,
+                                "source": "whois",
+                                "checked_at": datetime.now(timezone.utc).strftime(
+                                    "%Y-%m-%dT%H:%M:%SZ"
+                                ),
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            report = audit_archive(
+                archive_root,
+                feeds_dir,
+                feeds_config=None,
+                whois_cache=cache_path,
+            )
+            self.assertTrue(report["whois_cache_loaded"])
+            self.assertEqual(report["feeds_with_domain_age"], 1)
+            item = report["feeds"][0]
+            self.assertEqual(item["domain"], "example.com")
+            self.assertEqual(item["domain_age_days"], 30)
+            self.assertEqual(report["young_high_volume_feed_count"], 1)
+            self.assertEqual(
+                report["young_high_volume_feeds"][0]["feed_id"], "feed-1"
+            )
 
 
 if __name__ == "__main__":

@@ -72,6 +72,17 @@ jobs:
             --summary \
             "${args[@]}"
 
+      - name: Quality audit with domain ages
+        run: |
+          set -euo pipefail
+          python -m src.quality audit \
+            --archive data-branch/archive \
+            --feeds data-branch/feeds \
+            --feeds-config feeds.toml \
+            --whois-cache .whois-cache.json \
+            --out quality-audit.md \
+            --json-out quality-audit.json
+
       - name: Upload domain audit report
         if: always()
         uses: actions/upload-artifact@v5
@@ -80,6 +91,8 @@ jobs:
           path: |
             domain-audit.md
             domain-audit.json
+            quality-audit.md
+            quality-audit.json
           if-no-files-found: warn
 
       - name: Save WHOIS cache

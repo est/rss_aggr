@@ -290,8 +290,11 @@ python -m src.feed_state --forget "https://example.com/rss.xml"
 python -m src.feed_state --prune --feeds-config feeds.toml
 
 # 内容质量审计：统计垃圾模式 + 列出低产源（只读，不改数据）
+# 有 .whois-cache.json 时会自动离线附带域名年龄与“极新高频源”复核列表
 python -m src.quality audit --archive archive --feeds feeds \
   --feeds-config feeds.toml --out quality-audit.md
+# 也可显式指定域名缓存，或关闭（传空字符串）
+python -m src.quality audit --whois-cache .whois-cache.json
 
 # 历史归档清理：先 dry-run 看数量，确认后加 --apply 写 skip annotation
 python -m src.quality curate --archive archive --feeds feeds
@@ -335,6 +338,12 @@ Spearman 秩相关，并按年龄分桶。WHOIS 用纯 Python socket 查 43 端�
 等共享托管平台会单独标记并排除年龄统计。结果缓存在 `.whois-cache.json`，支持
 `--offline` 离线复用；报告只观察，不自动隐藏文章。CI 由 `domain-audit.yml` 每周
 定时/手动执行并上传 artifact。
+
+与现有质量体系的关系：域名年龄**不用于自动过滤**（老域名也可能是搬运站），只
+作为源级审计上下文。`src.domain_audit` 和 `src.quality audit` 共用同一份
+`.whois-cache.json`；后者会离线给每个 feed 附上域名年龄，并输出
+`young_high_volume_feeds`（域名 <1 年且窗口内 ≥3 篇）供人工在 `feeds.toml`
+确认是否 `skip = true`。
 
 `full_text_mode` 仍默认 `off`；开启 `short` 时只接受明显更长的提取结果
 （≥300 字、比原文多 ≥150 字且 ≥1.5 倍，跳过工具/导航 URL），不会用短结果

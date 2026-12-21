@@ -111,6 +111,8 @@ class DomainAuditTests(unittest.TestCase):
             # Shared hosting is excluded from correlation pairs.
             self.assertEqual(report["correlation"]["n"], 2)
             self.assertTrue(cache_path.is_file())
+            # new.example.net has 1 article only, so it is not a >=3 review candidate.
+            self.assertEqual(report["review_candidates"], [])
 
             # Cached results mean no extra resolver calls on the next run.
             calls = []
