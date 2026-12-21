@@ -54,6 +54,7 @@ pytest -q
 | Validate runtime archive | 归档 framing/sha256 错误，或 feed 索引 header 损坏 | 第 4 节 repair/validate；索引损坏按第 6 节修复 |
 | Fetch RSS | `feed_state.json` 或 `article_state.json` 损坏、feeds 配置错误、网络问题 | 校验/恢复状态文件（第 3 节），重跑 |
 | Classify articles | `[ai] enabled = true` 时 API key 失效、额度不足、`base_url` 错误 | 轮换 key（第 9 节），检查 `config.toml`；默认 `enabled = false` 时该步骤是 no-op |
+| Curate low-quality archived content | feed 索引损坏/不可写 | 先按第 6 节校验修复索引；该步骤只追加 `category=skip` annotation，幂等，可重跑 |
 | Cleanup | `article_state.json` 损坏 | 从 cache/`data` 恢复；不要手写空结构覆盖 |
 | Generate run report | `--report` 实现/数据问题 | 查看日志；修复后重跑 |
 | Render archive site | 归档记录损坏、`src.render` 依赖缺失 | 先校验归档（第 4 节），再重跑 |

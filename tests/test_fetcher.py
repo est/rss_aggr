@@ -635,6 +635,46 @@ class FullTextExtractionTests(unittest.TestCase):
         self.assertNotIn("extracted_markdown", result["entries"][0])
         extract.assert_not_called()
 
+    def test_too_short_extraction_is_not_accepted(self):
+        body = self._rss_with_descriptions([
+            ("https://example.com/short", "a feed body with some text"),
+        ])
+        with mock.patch(
+            "src.fetcher._request_with_retry",
+            return_value=_response(200, body=body),
+        ), mock.patch(
+            "src.fetcher.extract_article_text",
+            return_value="too short",
+        ):
+            result = fetch_feed(FEED, keep_days=3650, full_text_mode="short")
+        self.assertNotIn("extracted_markdown", result["entries"][0])
+
+    def test_marginal_gain_is_not_accepted(self):
+        original = "x" * 400
+        body = self._rss_with_descriptions([
+            ("https://example.com/short", original),
+        ])
+        with mock.patch(
+            "src.fetcher._request_with_retry",
+            return_value=_response(200, body=body),
+        ), mock.patch(
+            "src.fetcher.extract_article_text",
+            return_value="y" * 450,
+        ):
+            result = fetch_feed(FEED, keep_days=3650, full_text_mode="short")
+        self.assertNotIn("extracted_markdown", result["entries"][0])
+
+    def test_utility_url_is_not_refetched_for_full_text(self):
+        body = self._rss_with_descriptions([
+            ("https://example.com/search/", "tiny"),
+        ])
+        with mock.patch(
+            "src.fetcher._request_with_retry",
+            return_value=_response(200, body=body),
+        ), mock.patch("src.fetcher.extract_article_text") as extract:
+            fetch_feed(FEED, keep_days=3650, full_text_mode="short")
+        extract.assert_not_called()
+
     def test_full_text_mode_off_does_not_fetch(self):
         body = self._rss_with_descriptions([
             ("https://example.com/short", "tiny"),

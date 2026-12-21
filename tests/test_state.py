@@ -24,6 +24,7 @@ from src.feed_state import (
     mark_ok,
     prune_feeds,
     record_content_lengths,
+    record_quality_rejections,
     save_state,
     state_summary,
 )
@@ -542,6 +543,44 @@ class ContentLengthTests(unittest.TestCase):
         state = _empty_state()
         url = "https://empty.example/feed"
         self.assertFalse(record_content_lengths(state, url, [], max_short=2))
+        self.assertEqual(state, {"feeds": {}})
+
+
+class QualityRejectionTests(unittest.TestCase):
+    def test_only_rejected_entries_disable_feed_after_threshold(self):
+        state = _empty_state()
+        url = "https://junk.example/feed"
+        self.assertFalse(record_quality_rejections(state, url, 2, kept=0, max_rejected=3))
+        self.assertEqual(state["feeds"][url]["quality_rejected_streak"], 2)
+
+        self.assertTrue(record_quality_rejections(state, url, 1, kept=0, max_rejected=3))
+        feed = state["feeds"][url]
+        self.assertTrue(feed["disabled"])
+        self.assertEqual(feed["disabled_reason"], "rss content filtered as low quality")
+        self.assertEqual(feed["error_kind"], "low_quality")
+        self.assertEqual(feed["quality_rejected_streak"], 0)
+        self.assertNotIn(url, [f["xml_url"] for f in get_due_feeds([_feed(url)], state)])
+
+    def test_kept_entry_resets_rejection_streak(self):
+        state = _empty_state()
+        url = "https://mixed.example/feed"
+        record_quality_rejections(state, url, 2, kept=0, max_rejected=3)
+        self.assertFalse(record_quality_rejections(state, url, 1, kept=1, max_rejected=3))
+        self.assertEqual(state["feeds"][url]["quality_rejected_streak"], 0)
+        self.assertFalse(state["feeds"][url].get("disabled", False))
+
+    def test_kept_only_run_also_resets_previous_streak(self):
+        state = _empty_state()
+        url = "https://mixed.example/feed"
+        record_quality_rejections(state, url, 2, kept=0, max_rejected=3)
+        self.assertFalse(record_quality_rejections(state, url, 0, kept=1, max_rejected=3))
+        self.assertEqual(state["feeds"][url]["quality_rejected_streak"], 0)
+
+    def test_zero_rejections_is_noop(self):
+        state = _empty_state()
+        self.assertFalse(
+            record_quality_rejections(state, "https://ok.example/feed", 0, kept=0)
+        )
         self.assertEqual(state, {"feeds": {}})
 
 

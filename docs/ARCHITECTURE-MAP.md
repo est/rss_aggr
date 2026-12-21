@@ -134,6 +134,7 @@ python -m src.main
 python -m src.main --sync       # sources.toml → feeds.toml
 python -m src.main --fetch      # RSS → archive/ + feeds/ + article_state.json + feed_state.json
 python -m src.main --classify   # article_state → archive → AI → annotation + output/
+python -m src.main --curate     # 确定性追加 category=skip annotation 隐藏垃圾内容
 python -m src.main --cleanup    # 清理过期 article_state（done 1 天；pending/failed 按 keep_days）
 python -m src.main --report     # → status.json（派生报告，不进 data/cache）
 python -m src.main --check      # 校验 backlog / freshness 契约
@@ -179,8 +180,9 @@ collect（checkout 同一个事件 SHA）
   2. 如果 cache 无效/不存在：从 data 分支恢复
   3. 运行 src.migrate_state，把旧 state.json/articles.json 拆成新文件
   4. 校验归档和索引（修尾部 / reconcile / repair-indexes / fail closed）
-  5. --fetch（按 feeds.toml 对账 feed_state，补 indexed=false 的索引；max_feeds=800）
+  5. --fetch（按 feeds.toml 对账 feed_state，质量闸门过滤垃圾条目，补 indexed=false 的索引）
   6. --classify（annotation → output → classified；默认 enabled=false，为 no-op）
+  6b. --curate（确定性追加 skip annotation 隐藏历史垃圾，幂等）
   7. --cleanup
   8. --report（生成 status.json，仅当轮工作区）
   9. src.render → _site

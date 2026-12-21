@@ -327,6 +327,44 @@ def record_content_lengths(
     return False
 
 
+def record_quality_rejections(
+    state: dict,
+    url: str,
+    rejected: int,
+    kept: int = 0,
+    *,
+    max_rejected: int = 5,
+    disable_days: int = 3650,
+) -> bool:
+    """Disable a feed whose newly fetched entries are all quality-filtered.
+
+    A feed that mixes rejected and kept entries resets the streak. Feeds that
+    keep producing only junk are quarantined for a long time with a clear
+    reason; ``src.feed_state --forget URL`` or a manual reset re-enables them.
+    """
+    feed = state.get("feeds", {}).get(url)
+    if kept > 0:
+        if isinstance(feed, dict) and feed.get("quality_rejected_streak"):
+            feed["quality_rejected_streak"] = 0
+        return False
+    if rejected <= 0:
+        return False
+    feed = _get_feed(state, url)
+    streak = int(feed.get("quality_rejected_streak") or 0) + rejected
+    feed["quality_rejected_streak"] = streak
+    if max_rejected > 0 and streak >= max_rejected:
+        disable_feed(
+            state,
+            url,
+            "rss content filtered as low quality",
+            disabled_until=_now() + timedelta(days=disable_days),
+        )
+        feed["error_kind"] = "low_quality"
+        feed["quality_rejected_streak"] = 0
+        return True
+    return False
+
+
 def is_disabled(state: dict, url: str) -> bool:
     return _get_feed(state, url).get("disabled", False)
 

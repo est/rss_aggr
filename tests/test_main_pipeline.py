@@ -407,6 +407,73 @@ class FetchStepTests(unittest.TestCase):
             )
             self.assertEqual(len(load_articles()), 5)
 
+    def test_quality_filter_drops_junk_and_counts_rejections(self):
+        feed = _feed()
+        config = _fetch_config()
+        config["filter"] = {
+            "skip_titles": [],
+            "quality_filter": True,
+            "quality_reject_after": 2,
+        }
+        entries = [
+            _entry(link="https://a.com/search/", guid="junk-1", content="<p>Search</p>"),
+            _entry(link="https://a.com/x", guid="junk-2", content="<p>搜索</p>"),
+        ]
+        for entry in entries:
+            entry["title"] = "搜索"
+        results = [{"feed": feed, "status": "ok", "entries": entries}]
+        state = {"feeds": {}}
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            with patch("src.main.load_config", return_value=config), \
+                    patch("src.main.parse_feeds", return_value=[feed]), \
+                    patch("src.main.load_state", return_value=state), \
+                    patch("src.main.save_state"), \
+                    patch("src.main.validate_articles_file", return_value="ok"), \
+                    patch("src.fetcher.fetch_all_feeds", return_value=results):
+                step_fetch()
+
+            self.assertEqual(load_articles(), [])
+            self.assertFalse(Path("archive").exists())
+            feed_state = state["feeds"][feed["xml_url"]]
+            self.assertTrue(feed_state["disabled"])
+            self.assertEqual(
+                feed_state["disabled_reason"], "rss content filtered as low quality"
+            )
+            self.assertEqual(feed_state["error_kind"], "low_quality")
+
+    def test_quality_filter_keeps_good_entry_from_same_feed(self):
+        feed = _feed()
+        config = _fetch_config()
+        config["filter"] = {"skip_titles": [], "quality_filter": True}
+        entries = [
+            _entry(link="https://a.com/search/", guid="junk", content="<p>Search</p>"),
+            _entry(
+                link="https://a.com/post/1",
+                guid="good",
+                content="<p>A complete article body.</p>",
+            ),
+        ]
+        entries[0]["title"] = "搜索"
+        results = [{"feed": feed, "status": "ok", "entries": entries}]
+        state = {"feeds": {}}
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            with patch("src.main.load_config", return_value=config), \
+                    patch("src.main.parse_feeds", return_value=[feed]), \
+                    patch("src.main.load_state", return_value=state), \
+                    patch("src.main.save_state"), \
+                    patch("src.main.validate_articles_file", return_value="ok"), \
+                    patch("src.fetcher.fetch_all_feeds", return_value=results):
+                step_fetch()
+
+            rows = load_articles()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["link"], "https://a.com/post/1")
+            feed_state = state["feeds"][feed["xml_url"]]
+            self.assertFalse(feed_state.get("disabled", False))
+            self.assertFalse(feed_state.get("quality_rejected_streak"))
+
     def test_extracted_markdown_replaces_short_feed_body(self):
         feed = _feed()
         entry = _entry(link="https://a.com/extracted", content="<p>short</p>")

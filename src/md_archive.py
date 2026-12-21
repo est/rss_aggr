@@ -755,30 +755,45 @@ def _lookup_article_link(
     return fallback
 
 
-def append_feed_annotation(
-    feeds_dir: str | os.PathLike, feed_meta: dict, annotation: dict
-) -> None:
-    """Append an annotation record (append-only; latest wins, no dedup)."""
-    source = annotation or {}
-    guid = _text(source.get("guid"))
-    file = _text(source.get("file"))
-    offset = source.get("offset")
-    link = _text(source.get("link")).strip()
-    if not link:
-        link = _lookup_article_link(feeds_dir, feed_meta, guid, file, offset)
-    record = {
+def _build_annotation(source: dict, link: str) -> dict:
+    return {
         "v": 1,
         "kind": "annotation",
-        "guid": guid,
+        "guid": _text(source.get("guid")),
         "link": link,
-        "file": file,
-        "offset": offset,
+        "file": _text(source.get("file")),
+        "offset": source.get("offset"),
         "category": _text(source.get("category")),
         "summary": _text(source.get("summary")),
         "score": source.get("score"),
         "classified_at": _text(source.get("classified_at")),
     }
-    _append_feed_lines(feeds_dir, feed_meta, [record], dedup=False)
+
+
+def append_feed_annotations(
+    feeds_dir: str | os.PathLike, feed_meta: dict, annotations: Iterable[dict]
+) -> None:
+    """Append annotation records in one batch (latest wins, no dedup)."""
+    batch = [item for item in (annotations or []) if isinstance(item, dict)]
+    if not batch:
+        return
+    records: list[dict] = []
+    for source in batch:
+        guid = _text(source.get("guid"))
+        file = _text(source.get("file"))
+        offset = source.get("offset")
+        link = _text(source.get("link")).strip()
+        if not link:
+            link = _lookup_article_link(feeds_dir, feed_meta, guid, file, offset)
+        records.append(_build_annotation(source, link))
+    _append_feed_lines(feeds_dir, feed_meta, records, dedup=False)
+
+
+def append_feed_annotation(
+    feeds_dir: str | os.PathLike, feed_meta: dict, annotation: dict
+) -> None:
+    """Append an annotation record (append-only; latest wins, no dedup)."""
+    append_feed_annotations(feeds_dir, feed_meta, [annotation or {}])
 
 
 def read_feed_index(path: str | os.PathLike) -> tuple[dict, list[dict]]:

@@ -22,7 +22,11 @@ class CanonicalUrlTests(unittest.TestCase):
         self.assertEqual(canonical_url("https://example.com/a/"), "example.com/a")
 
     def test_removes_all_tracking_params(self):
-        url = "https://example.com/a?ref=1&source=x&spm=2&fbclid=z&gclid=q&z=9&a=2"
+        url = (
+            "https://example.com/a?ref=1&source=x&spm=2&fbclid=z&gclid=q"
+            "&vd_source=feed&share_token=t&mc_cid=1&mc_eid=2&igshid=3&yclid=4"
+            "&z=9&a=2"
+        )
         self.assertEqual(canonical_url(url), "example.com/a?a=2&z=9")
 
     def test_invalid_urls(self):

@@ -633,6 +633,9 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: python -m src.main --classify
 
+      - name: Curate low-quality archived content
+        run: python -m src.main --curate
+
       - name: Cleanup old articles
         run: python -m src.main --cleanup
 

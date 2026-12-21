@@ -3,7 +3,19 @@ import ipaddress
 import socket
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-TRACKING_PARAMS = {"fbclid", "gclid", "ref", "source", "spm"}
+TRACKING_PARAMS = {
+    "fbclid",
+    "gclid",
+    "ref",
+    "source",
+    "spm",
+    "vd_source",
+    "share_token",
+    "mc_cid",
+    "mc_eid",
+    "igshid",
+    "yclid",
+}
 TRACKING_PREFIXES = ("utm_",)
 DEFAULT_PORTS = {"http": 80, "https": 443}
 

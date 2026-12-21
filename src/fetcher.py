@@ -13,8 +13,15 @@ import requests
 
 from src.article_state import article_keys
 from src.extractor import extract_article_text
+from src.quality import is_utility_url
 
 DEFAULT_KEEP_DAYS = 7
+# Only accept a full-text extraction when it is clearly better than the feed
+# body. The experiment on real feeds showed that blind replacement can shrink
+# or replace content with cookie/nav boilerplate.
+FULL_TEXT_MIN_ACCEPT_CHARS = 300
+FULL_TEXT_MIN_GAIN_CHARS = 150
+FULL_TEXT_MIN_GAIN_RATIO = 1.5
 MAX_RETRIES = 2
 RETRY_BACKOFF = [1, 2]  # seconds
 RETRY_AFTER_MAX = 60  # cap server-provided Retry-After so a run cannot stall
@@ -547,16 +554,25 @@ def fetch_feed(feed_info: dict, timeout: int | tuple | None = None,
             if mode == "short" and _visible_length(entry.get("content", "")) >= full_text_min_chars:
                 continue
             link = (entry.get("link") or "").strip()
-            if not link:
+            if not link or is_utility_url(link):
                 continue
             extracted = extract_article_text(
                 link,
                 timeout=full_text_timeout,
                 user_agent=user_agent,
             )
-            if extracted and len(extracted) > _visible_length(entry.get("content", "")):
-                entry["extracted_markdown"] = extracted
-                extracted_count += 1
+            if not extracted:
+                continue
+            extracted_len = len(extracted.strip())
+            original_len = _visible_length(entry.get("content", ""))
+            if (
+                extracted_len < FULL_TEXT_MIN_ACCEPT_CHARS
+                or extracted_len < original_len + FULL_TEXT_MIN_GAIN_CHARS
+                or extracted_len < original_len * FULL_TEXT_MIN_GAIN_RATIO
+            ):
+                continue
+            entry["extracted_markdown"] = extracted
+            extracted_count += 1
 
     return {
         "feed": feed_info,

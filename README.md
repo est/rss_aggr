@@ -65,6 +65,7 @@ per-feed 页面通过 `fetch` 加载 JSON 和 Markdown 片段，需要通过 HTT
 python -m src.main --sync       # 同步 sources.toml 里的外部源列表
 python -m src.main --fetch      # 抓 RSS，写 archive/、feeds/、article_state.json、feed_state.json
 python -m src.main --classify   # AI 分类（默认 no-op）；写 output/ 和 feed annotation
+python -m src.main --curate     # 确定性隐藏归档里的垃圾/预览/导航页（append-only skip annotation）
 python -m src.main --cleanup    # 清理过期 article_state（done 1 天；pending/failed 按 keep_days）
 python -m src.main --report     # 生成 status.json 派生报告（不进 data/cache）
 python -m src.main --check      # 检查运行时契约
@@ -121,6 +122,12 @@ skip_prompt = "如果是新闻汇总、链接合集、个人日记，category �
 skip_no_full_text = true
 min_full_text_chars = 500
 no_full_text_after = 5
+# 确定性入库过滤（不依赖 AI）：空正文、导航/归档/搜索页、图片或纯链接存根、
+# 阅读全文/会员预览、严格链接合集；不会仅凭字数隐藏短笔记
+quality_filter = true
+skip_link_roundups = true
+# 新条目连续 N 条全部被质量过滤后隔离该源（有合格条目会清零）
+quality_reject_after = 5
 
 [limits]
 max_feeds = 2000          # 每轮最多抓多少个源（应 >= 活跃源数 × 24 / fetch_interval_hours）
@@ -196,7 +203,7 @@ skip_prompt = "标题以 TIL 开头就设为 skip"
 
 | Workflow | 触发 | 做什么 |
 |----------|------|--------|
-| `collect.yml` | 每 6 小时 + 手动 | 恢复 cache/data → 抓取 → 清洗归档 → AI 分类（默认 no-op）→ 清理 → 报告 → 渲染 → 校验契约（结果写入 health.json）→ 发布 health.json/部署 Pages → 失败时标红 → 保存 cache → 约每 20 小时一次 data 快照 |
+| `collect.yml` | 每 6 小时 + 手动 | 恢复 cache/data → 抓取 → 清洗归档 → AI 分类（默认 no-op）→ 确定性清理历史垃圾（`--curate`）→ 清理 → 报告 → 渲染 → 校验契约（结果写入 health.json）→ 发布 health.json/部署 Pages → 失败时标红 → 保存 cache → 约每 20 小时一次 data 快照 |
 | `sync-feeds.yml` | 每周一 + 手动 | 跑 lint/test 后同步外部源列表，只提交 `feeds.toml`（有源错误时不写文件） |
 | `ci.yml` | push main / PR | 运行 ruff + pytest，避免未测试改动进入 main |
 
@@ -280,7 +287,38 @@ python -m src.feed_state --forget "https://example.com/rss.xml"
 
 # 按 feeds.toml 清理 feed_state（fetch 每轮也会自动做；skip=true 会保留）
 python -m src.feed_state --prune --feeds-config feeds.toml
+
+# 内容质量审计：统计垃圾模式 + 列出低产源（只读，不改数据）
+python -m src.quality audit --archive archive --feeds feeds \
+  --feeds-config feeds.toml --out quality-audit.md
+
+# 历史归档清理：先 dry-run 看数量，确认后加 --apply 写 skip annotation
+python -m src.quality curate --archive archive --feeds feeds
+python -m src.quality curate --archive archive --feeds feeds --apply
 ```
+
+## 内容质量整理（确定性，无 AI）
+
+不依赖 AI 的质量整理分三层：
+
+1. **入库闸门（`[filter] quality_filter = true`）**：`--fetch` 写归档前过滤
+   明确垃圾内容 —— 空正文、短正文的导航/归档/搜索页（标题或 URL 判断）、
+   图片/纯链接存根、`[阅读全文]`/会员预览/WP 尾巴、严格链接合集
+   （`skip_link_roundups`）。**不会**按字数一律隐藏短笔记/诗句。
+   连续 `quality_reject_after` 条全部被过滤的源会以
+   `disabled_reason = "rss content filtered as low quality"`（`error_kind =
+   "low_quality"`）隔离，可用 `src.feed_state --forget URL` 恢复。
+2. **历史清理（`--curate`）**：对已有归档运行同样的规则，给命中文章追加一条
+   `category=skip` 的 feed annotation（append-only、保留原文、可逆），
+   render 会自动从每日页、JSON Feed 和 Range 用的 Markdown 中隐藏它们。
+   命令幂等；workflow 每轮在 classify 后运行 `--curate`。
+3. **源级审计（`src.quality audit`）**：列出低产源（≥5 篇且 ≥90% 正文
+   <500 字）供人工确认是否在 `feeds.toml` 设 `skip = true`；不会自动改
+   `feeds.toml`。注意 `is_aggregator` 标记目前误报较多，不作为隔离依据。
+
+`full_text_mode` 仍默认 `off`；开启 `short` 时只接受明显更长的提取结果
+（≥300 字、比原文多 ≥150 字且 ≥1.5 倍，跳过工具/导航 URL），不会用短结果
+覆盖原正文。
 
 AI 默认关闭（`[ai] enabled = false`），此时 `--classify` 是 no-op：
 

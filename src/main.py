@@ -2,6 +2,7 @@
 import argparse
 import os
 import sys
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -33,10 +34,12 @@ from src.feed_state import (
     mark_ok,
     prune_feeds,
     record_content_lengths,
+    record_quality_rejections,
     save_state,
 )
 from src.opml_parser import parse_feeds
 from src.paths import ARCHIVE_DIR, FEEDS_DIR, OUTPUT_DIR
+from src.quality import assess_article, curate_archive
 from src.sanitize import sanitize_html, sanitize_markdown, sanitize_text
 from src.storage import _update_index, save_daily_results
 from src.urls import canonical_url, is_safe_http_url
@@ -453,6 +456,9 @@ def step_fetch():
     skip_no_full_text = bool(filter_cfg.get("skip_no_full_text", True))
     min_full_text_chars = int(filter_cfg.get("min_full_text_chars", 500))
     no_full_text_after = int(filter_cfg.get("no_full_text_after", 5))
+    quality_filter = bool(filter_cfg.get("quality_filter", False))
+    skip_link_roundups = bool(filter_cfg.get("skip_link_roundups", True))
+    quality_reject_after = int(filter_cfg.get("quality_reject_after", 5))
     full_text_mode = fetch_cfg.get("full_text_mode", "off")
     full_text_min_chars = int(fetch_cfg.get("full_text_min_chars", 500))
     full_text_timeout = int(fetch_cfg.get("full_text_timeout_seconds", 10))
@@ -575,6 +581,8 @@ def step_fetch():
     metadata_entries: list[dict] = []
     feed_records_by_feed: dict[str, tuple[dict, list[dict]]] = {}
     archived_count = 0
+    quality_reasons: Counter = Counter()
+    quality_rejected_count = 0
 
     for r in results:
         if r.get("status") != "ok":
@@ -587,6 +595,7 @@ def step_fetch():
 
         items: list[tuple[dict, str]] = []
         queued: list[dict] = []
+        feed_quality_rejected = 0
         for entry in r.get("entries") or []:
             link = (entry.get("link") or "").strip()
             if link:
@@ -658,6 +667,18 @@ def step_fetch():
                 # Empty bodies are not useful content and would render as
                 # blank cards / distort short-content feed heuristics.
                 continue
+            if quality_filter:
+                reason = assess_article(
+                    entry.get("title") or "",
+                    body,
+                    link,
+                    skip_roundups=skip_link_roundups,
+                )
+                if reason:
+                    feed_quality_rejected += 1
+                    quality_rejected_count += 1
+                    quality_reasons[reason] += 1
+                    continue
             meta = _archive_article_meta(entry, feed_meta, fetched_at)
             items.append((meta, body))
             queued.append(entry)
@@ -667,6 +688,24 @@ def step_fetch():
             run_guid_keys.setdefault(feed_scope, set()).update(guid_keys)
             if canonical:
                 run_links.add(canonical)
+
+        if quality_filter and (
+            feed_quality_rejected or items
+        ):
+            feed_url = feed_meta.get("feed_url") or ""
+            if feed_url and record_quality_rejections(
+                state,
+                feed_url,
+                feed_quality_rejected,
+                kept=len(items),
+                max_rejected=quality_reject_after,
+            ):
+                print(
+                    f"[{ts()}] Disabled low-quality feed: "
+                    f"{feed_meta.get('title') or feed_url} "
+                    f"(after {quality_reject_after} filtered entry(ies))",
+                    flush=True,
+                )
 
         if not items:
             continue
@@ -709,6 +748,16 @@ def step_fetch():
                 feed_records_by_feed[group_key] = (feed_meta, [])
             feed_records_by_feed[group_key][1].append(record)
             archived_count += 1
+
+    if quality_rejected_count:
+        detail = ", ".join(
+            f"{reason}={count}" for reason, count in sorted(quality_reasons.items())
+        )
+        print(
+            f"[{ts()}] Filtered {quality_rejected_count} low-quality "
+            f"entry(ies): {detail}",
+            flush=True,
+        )
 
     if metadata_entries:
         # Persist metadata before the derived feed indexes. If index appends
@@ -1066,6 +1115,27 @@ def step_classify():
         )
 
 
+def step_curate():
+    """Hide deterministic low-quality archived articles via skip annotations."""
+    config = load_config()
+    filter_cfg = config.get("filter", {})
+    _data_dir, archive_dir, feeds_dir = _storage_paths(config)
+    skip_roundups = bool(filter_cfg.get("skip_link_roundups", True))
+    summary = curate_archive(
+        _archive_root(archive_dir),
+        feeds_dir,
+        apply=True,
+        skip_roundups=skip_roundups,
+    )
+    print(
+        f"[{ts()}] Curated archive: scanned {summary['scanned']}, "
+        f"flagged {summary['flagged']}, new skip annotations "
+        f"{summary['annotations_written']}, already skipped "
+        f"{summary['already_skipped']}, read errors {summary['read_errors']}",
+        flush=True,
+    )
+
+
 def step_cleanup():
     """Remove expired articles cache entries."""
     config = load_config()
@@ -1167,12 +1237,25 @@ def main():
     parser.add_argument("--sync", action="store_true", help="Sync external feeds")
     parser.add_argument("--fetch", action="store_true", help="Fetch RSS entries")
     parser.add_argument("--classify", action="store_true", help="Classify with AI")
+    parser.add_argument(
+        "--curate",
+        action="store_true",
+        help="Hide deterministic low-quality archived articles",
+    )
     parser.add_argument("--cleanup", action="store_true", help="Clean up old cache entries")
     parser.add_argument("--report", action="store_true", help="Write status report")
     parser.add_argument("--check", action="store_true", help="Verify runtime contract")
     args = parser.parse_args()
 
-    actions = [args.sync, args.fetch, args.classify, args.cleanup, args.report, args.check]
+    actions = [
+        args.sync,
+        args.fetch,
+        args.classify,
+        args.curate,
+        args.cleanup,
+        args.report,
+        args.check,
+    ]
     if not any(actions):
         step_sync()
         step_fetch()
@@ -1185,6 +1268,8 @@ def main():
             step_fetch()
         if args.classify:
             step_classify()
+        if args.curate:
+            step_curate()
         if args.cleanup:
             step_cleanup()
         if args.report:

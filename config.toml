@@ -39,6 +39,14 @@ skip_prompt = "If this article is a news digest, link roundup, personal diary, o
 skip_no_full_text = true
 min_full_text_chars = 500
 no_full_text_after = 5
+# Deterministic junk filter at ingest (no AI): drops empty bodies,
+# utility/navigation pages, image/link-only stubs, excerpt previews and
+# strict link roundups before they reach the archive.
+quality_filter = true
+skip_link_roundups = true
+# Quarantine a feed after this many consecutive filtered entries (when no
+# kept entries arrived in between). Use --forget to re-enable.
+quality_reject_after = 5
 
 # Limits: control per-run scope (0 = no limit)
 # max_workers and max_articles are wired into fetch/classify.

@@ -1,0 +1,714 @@
+"""Deterministic content-quality checks and archive curation (no AI).
+
+The quality filter is intentionally conservative: it only rejects content
+that is unambiguously non-content (empty bodies, utility/navigation pages,
+image/link-only stubs, excerpt previews and strict link roundups). Short but
+legitimate notes are *not* rejected by length alone; the audit command reports
+feed-level yield so whole-feed curation can be reviewed separately.
+
+Curation is append-only and reversible: it writes a ``category=skip``
+annotation (the existing hiding mechanism) and never rewrites the archive.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import statistics
+import sys
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from src import md_archive
+
+# Exact title matches (casefolded) for utility / navigation pages. A match is
+# only treated as junk when the body is short as well (see NAV_MAX_BODY_CHARS),
+# so a long real "About" article is never hidden.
+NAV_TITLES = frozenset(
+    {
+        "归档",
+        "文章归档",
+        "归档页",
+        "搜索",
+        "站内搜索",
+        "首页",
+        "标签",
+        "分类",
+        "友情链接",
+        "友链",
+        "关于",
+        "关于我",
+        "关于本站",
+        "文章列表",
+        "学习网站收藏",
+        "redirect",
+        "about",
+        "links",
+        "link",
+        "search",
+        "archives",
+        "archive",
+        "tags",
+        "categories",
+        "home",
+        "contact",
+        "sitemap",
+        "index",
+        "404",
+        "not found",
+    }
+)
+
+# URL segments that identify utility pages when the body is short. Segments
+# like tags/search/page are only meaningful as a path segment; "archives" is
+# checked on the last segment so real posts under /archives/<slug> are kept.
+NAV_LAST_SEGMENTS = frozenset(
+    {"search", "archives", "archive", "about", "links", "link", "go", "sitemap", "contact", "tags", "categories"}
+)
+NAV_ANY_SEGMENTS = frozenset({"search", "tag", "tags", "category", "categories", "author", "page"})
+
+NAV_MAX_BODY_CHARS = 200
+STUB_MAX_PROSE_CHARS = 20
+EXCERPT_MAX_PROSE_CHARS = 600
+PAYWALL_MAX_PROSE_CHARS = 800
+WP_TAIL_MAX_REMAINDER_CHARS = 300
+ROUNDUP_MIN_LINKS = 8
+
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\((?:[^()]|\([^()]*\))*\)")
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)")
+_AUTOLINK_RE = re.compile(r"<(https?://[^>\s]+)>", re.IGNORECASE)
+_BARE_URL_RE = re.compile(r"https?://[^\s<>\])\"']+", re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_MD_PUNCT_RE = re.compile(r"[#>*_`~|\[\]()!]")
+_WS_RE = re.compile(r"\s+")
+
+_READMORE_RE = re.compile(
+    r"(?:阅读全文|阅读原文|查看全文|继续阅读|阅读更多|点击查看完整文章|点击查看|"
+    r"continue reading|read more|read the full|full article)",
+    re.IGNORECASE,
+)
+_PAYWALL_RE = re.compile(
+    r"(?:成为会员|加入会员|订阅会员|会员专属|请加入会员|members?[- ]only|"
+    r"subscribe to (?:continue|read)|paywall|premium content)",
+    re.IGNORECASE,
+)
+_WP_TAIL_RE = re.compile(
+    r"The post\s+.{0,400}?\s+appeared first on\s+.{0,200}?(?:\.|$)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def body_metrics(body: str) -> dict:
+    """Return deterministic size/link metrics for a Markdown/plain body."""
+    text = body or ""
+    image_count = len(_MD_IMAGE_RE.findall(text))
+    text = _MD_IMAGE_RE.sub(" ", text)
+
+    link_count = len(_MD_LINK_RE.findall(text))
+    text = _MD_LINK_RE.sub(lambda match: match.group(1), text)
+
+    link_count += len(_AUTOLINK_RE.findall(text))
+    text = _AUTOLINK_RE.sub(" ", text)
+
+    link_count += len(_BARE_URL_RE.findall(text))
+    text = _BARE_URL_RE.sub(" ", text)
+
+    text = _HTML_TAG_RE.sub(" ", text)
+    text = _MD_PUNCT_RE.sub(" ", text)
+    prose_chars = len(_WS_RE.sub("", text))
+    return {
+        "chars": len((body or "").strip()),
+        "body_chars": len((body or "").strip()),
+        "prose_chars": prose_chars,
+        "links": link_count,
+        "images": image_count,
+    }
+
+
+def visible_length(body: str) -> int:
+    """Approximate visible character count without URLs/images/markup."""
+    return body_metrics(body)["prose_chars"]
+
+
+def _is_nav_title(title: str) -> bool:
+    normalized = _WS_RE.sub(" ", (title or "").strip()).strip(" -_|·").casefold()
+    return normalized in NAV_TITLES
+
+
+def is_utility_url(link: str) -> bool:
+    """Whether a URL path looks like a utility/navigation page."""
+    if not isinstance(link, str) or not link.strip():
+        return False
+    try:
+        parsed = urlsplit(link.strip())
+    except ValueError:
+        return False
+    query = parsed.query.casefold()
+    if re.search(r"(?:^|&)(?:s|q|search|keyword)=", query):
+        return True
+    path = unquote(parsed.path or "")
+    segments = [segment.casefold() for segment in path.split("/") if segment]
+    if not segments:
+        return False
+    last = re.sub(r"\.(?:html?|php|aspx?)$", "", segments[-1].casefold())
+    if last in NAV_LAST_SEGMENTS:
+        return True
+    if any(segment in NAV_ANY_SEGMENTS for segment in segments):
+        return True
+    return False
+
+
+def is_utility_page(title: str, body: str, link: str = "") -> bool:
+    """Whether an entry is a utility/navigation page rather than an article."""
+    if len((body or "").strip()) >= NAV_MAX_BODY_CHARS:
+        return False
+    if _is_nav_title(title):
+        return True
+    if is_utility_url(link):
+        return True
+    return False
+
+
+def _has_markdown_link(body: str) -> bool:
+    return bool(
+        _MD_LINK_RE.search(body)
+        or _AUTOLINK_RE.search(body)
+        or _BARE_URL_RE.search(body)
+    )
+
+
+def is_preview_excerpt(body: str) -> bool:
+    """Whether a body looks like a feed excerpt with a read-more/paywall tail."""
+    stripped = (body or "").strip()
+    if not stripped:
+        return False
+    prose = visible_length(stripped)
+    tail = stripped[-400:]
+    if prose < EXCERPT_MAX_PROSE_CHARS and _READMORE_RE.search(tail):
+        if _has_markdown_link(tail) or _has_markdown_link(stripped):
+            return True
+    if prose < PAYWALL_MAX_PROSE_CHARS and _PAYWALL_RE.search(tail):
+        return True
+    match = _WP_TAIL_RE.search(stripped)
+    if match:
+        remainder = stripped[: match.start()] + stripped[match.end() :]
+        if visible_length(remainder) < WP_TAIL_MAX_REMAINDER_CHARS:
+            return True
+    return False
+
+
+def is_link_roundup(body: str) -> bool:
+    """Detect a dense link roundup / digest with little prose."""
+    metrics = body_metrics(body)
+    links = metrics["links"]
+    if links < ROUNDUP_MIN_LINKS:
+        return False
+    return metrics["prose_chars"] < max(500, 25 * links)
+
+
+def assess_article(
+    title: str,
+    body: str,
+    link: str = "",
+    *,
+    skip_roundups: bool = True,
+) -> str | None:
+    """Return a deterministic rejection reason, or ``None`` to keep.
+
+    Reasons: ``empty_body``, ``utility_page``, ``excerpt_preview``,
+    ``link_or_image_stub``, ``link_roundup``.
+    """
+    stripped = (body or "").strip()
+    if not stripped:
+        return "empty_body"
+    if is_utility_page(title, stripped, link):
+        return "utility_page"
+    if is_preview_excerpt(stripped):
+        return "excerpt_preview"
+    metrics = body_metrics(stripped)
+    if metrics["prose_chars"] < STUB_MAX_PROSE_CHARS and (
+        metrics["links"] or metrics["images"]
+    ):
+        return "link_or_image_stub"
+    if skip_roundups and is_link_roundup(stripped):
+        return "link_roundup"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Archive curation / audit
+# ---------------------------------------------------------------------------
+def _archive_root(path: str | Path) -> Path:
+    target = Path(path)
+    return target if target.name == "archive" else target / "archive"
+
+
+def _record_path(archive_root: Path, archive_file: str) -> Path:
+    path = Path(archive_file)
+    if path.is_absolute():
+        return path
+    if path.parts and path.parts[0] == "archive":
+        return archive_root.parent / path
+    return archive_root / path
+
+
+def _read_body_from_record(
+    archive_root: Path,
+    record: dict,
+    cache: dict[Path, bytes | None],
+) -> str | None:
+    """Read a body using the index offsets, cached per daily archive file."""
+    archive_file = record.get("file")
+    if not archive_file:
+        return None
+    path = _record_path(archive_root, archive_file)
+    if path not in cache:
+        try:
+            cache[path] = path.read_bytes()
+        except OSError:
+            cache[path] = None
+    raw = cache.get(path)
+    if raw is None:
+        return None
+    body_offset = record.get("body_offset")
+    body_len = record.get("body_len")
+    if (
+        isinstance(body_offset, int)
+        and not isinstance(body_offset, bool)
+        and body_offset >= 0
+        and isinstance(body_len, int)
+        and not isinstance(body_len, bool)
+        and body_len >= 0
+        and body_offset + body_len <= len(raw)
+    ):
+        try:
+            return raw[body_offset : body_offset + body_len].decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    try:
+        parsed = md_archive.read_record(path, record.get("offset"), record.get("length"))
+    except (OSError, ValueError):
+        return None
+    return str(parsed.get("body") or "")
+
+
+def _annotation_rank(record: dict, index: int) -> tuple:
+    raw = str(record.get("classified_at") or "").strip().replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        timestamp = dt.timestamp()
+    except (TypeError, ValueError):
+        timestamp = 0.0
+    return (timestamp, index)
+
+
+def _annotation_indexes(
+    records: list[dict],
+) -> tuple[dict[str, tuple[tuple, dict]], dict[tuple, tuple[tuple, dict]]]:
+    """Index newest annotations by guid and by (file, offset)."""
+    by_guid: dict[str, tuple[tuple, dict]] = {}
+    by_file_offset: dict[tuple, tuple[tuple, dict]] = {}
+    for index, record in enumerate(records):
+        if str(record.get("kind") or "article") != "annotation":
+            continue
+        rank = _annotation_rank(record, index)
+        guid = str(record.get("guid") or "").strip()
+        if guid:
+            previous = by_guid.get(guid)
+            if previous is None or rank > previous[0]:
+                by_guid[guid] = (rank, record)
+        file = str(record.get("file") or "")
+        offset = record.get("offset")
+        if file and isinstance(offset, int) and not isinstance(offset, bool):
+            key = (file, offset)
+            previous = by_file_offset.get(key)
+            if previous is None or rank > previous[0]:
+                by_file_offset[key] = (rank, record)
+    return by_guid, by_file_offset
+
+
+def _latest_annotation(
+    record: dict,
+    by_guid: dict[str, tuple[tuple, dict]],
+    by_file_offset: dict[tuple, tuple[tuple, dict]],
+) -> dict | None:
+    candidates = []
+    guid = str(record.get("guid") or "").strip()
+    if guid and guid in by_guid:
+        candidates.append(by_guid[guid])
+    file = str(record.get("file") or "")
+    offset = record.get("offset")
+    if (
+        file
+        and isinstance(offset, int)
+        and not isinstance(offset, bool)
+        and (file, offset) in by_file_offset
+    ):
+        candidates.append(by_file_offset[(file, offset)])
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: item[0])[1]
+
+
+def _is_skip(annotation: dict | None) -> bool:
+    if not annotation:
+        return False
+    return str(annotation.get("category") or "").strip().casefold() == "skip"
+
+
+def curate_archive(
+    archive: str | Path = "archive",
+    feeds: str | Path = "feeds",
+    *,
+    apply: bool = False,
+    skip_roundups: bool = True,
+    now: str | None = None,
+) -> dict:
+    """Scan feed indexes and optionally append skip annotations for junk.
+
+    Idempotent: records whose latest annotation is already ``skip`` are left
+    untouched. With ``apply=False`` this is a dry run that only reports counts.
+    """
+    archive_root = _archive_root(archive)
+    feeds_dir = Path(feeds)
+    timestamp = now or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cache: dict[Path, bytes | None] = {}
+    by_reason: Counter = Counter()
+    by_feed: dict[str, dict] = defaultdict(lambda: {"title": "", "flagged": 0, "reasons": Counter()})
+    scanned = 0
+    flagged = 0
+    already_skipped = 0
+    annotations_written = 0
+    read_errors = 0
+
+    if feeds_dir.is_dir():
+        for index_path in sorted(feeds_dir.glob("*.jsonl")):
+            try:
+                header, records = md_archive.read_feed_index(index_path)
+            except (OSError, ValueError) as exc:
+                print(f"WARNING: cannot read feed index {index_path}: {exc}", flush=True)
+                continue
+            if not header:
+                continue
+            feed_meta = {
+                "feed_id": str(header.get("feed_id") or index_path.stem),
+                "feed_url": header.get("feed_url") or "",
+                "site_url": header.get("site_url") or "",
+                "title": header.get("title") or "",
+            }
+            by_guid, by_file_offset = _annotation_indexes(records)
+            pending_annotations: list[dict] = []
+            feed_info = by_feed[feed_meta["feed_id"]]
+            feed_info["title"] = feed_meta["title"]
+
+            for record in records:
+                if str(record.get("kind") or "article") != "article":
+                    continue
+                scanned += 1
+                body = _read_body_from_record(archive_root, record, cache)
+                if body is None:
+                    read_errors += 1
+                    continue
+                reason = assess_article(
+                    str(record.get("title") or ""),
+                    body,
+                    str(record.get("link") or ""),
+                    skip_roundups=skip_roundups,
+                )
+                if reason is None:
+                    continue
+                latest = _latest_annotation(record, by_guid, by_file_offset)
+                if _is_skip(latest):
+                    already_skipped += 1
+                    continue
+                flagged += 1
+                by_reason[reason] += 1
+                feed_info["flagged"] += 1
+                feed_info["reasons"][reason] += 1
+                pending_annotations.append(
+                    {
+                        "guid": str(record.get("guid") or ""),
+                        "link": str(record.get("link") or ""),
+                        "file": str(record.get("file") or ""),
+                        "offset": record.get("offset"),
+                        "category": "skip",
+                        "summary": f"quality filter: {reason}",
+                        "score": None,
+                        "classified_at": timestamp,
+                    }
+                )
+
+            if apply and pending_annotations:
+                md_archive.append_feed_annotations(
+                    feeds_dir, feed_meta, pending_annotations
+                )
+                annotations_written += len(pending_annotations)
+
+    return {
+        "scanned": scanned,
+        "flagged": flagged,
+        "already_skipped": already_skipped,
+        "annotations_written": annotations_written,
+        "read_errors": read_errors,
+        "by_reason": dict(sorted(by_reason.items())),
+        "by_feed": {
+            feed_id: {
+                "title": info["title"],
+                "flagged": info["flagged"],
+                "reasons": dict(sorted(info["reasons"].items())),
+            }
+            for feed_id, info in sorted(
+                by_feed.items(), key=lambda item: (-item[1]["flagged"], item[0])
+            )
+            if info["flagged"]
+        },
+        "applied": bool(apply),
+    }
+
+
+def _load_feed_titles(feeds_config: str | Path | None) -> dict[str, str]:
+    if not feeds_config:
+        return {}
+    path = Path(feeds_config)
+    if not path.is_file():
+        return {}
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
+        import tomli as tomllib
+    try:
+        with path.open("rb") as handle:
+            data = tomllib.load(handle)
+    except (OSError, ValueError):
+        return {}
+    titles: dict[str, str] = {}
+    for category in data.get("category", []) or []:
+        for feed in category.get("feed", []) or []:
+            url = str(feed.get("url") or "").strip()
+            title = str(feed.get("title") or "").strip()
+            if url:
+                titles[url] = title or url
+    return titles
+
+
+def audit_archive(
+    archive: str | Path = "archive",
+    feeds: str | Path = "feeds",
+    feeds_config: str | Path | None = "feeds.toml",
+    *,
+    skip_roundups: bool = True,
+) -> dict:
+    """Build a deterministic quality report over the archived feed indexes."""
+    archive_root = _archive_root(archive)
+    feeds_dir = Path(feeds)
+    titles = _load_feed_titles(feeds_config)
+    cache: dict[Path, bytes | None] = {}
+    reason_by_feed: dict[str, dict] = defaultdict(lambda: {"title": "", "url": "", "reasons": Counter()})
+    lengths: dict[str, list[int]] = defaultdict(list)
+    feed_titles: dict[str, str] = {}
+    feed_urls: dict[str, str] = {}
+    total = 0
+    by_reason: Counter = Counter()
+    short_notes = 0
+
+    if feeds_dir.is_dir():
+        for index_path in sorted(feeds_dir.glob("*.jsonl")):
+            try:
+                header, records = md_archive.read_feed_index(index_path)
+            except (OSError, ValueError):
+                continue
+            if not header:
+                continue
+            feed_id = str(header.get("feed_id") or index_path.stem)
+            feed_url = str(header.get("feed_url") or "")
+            feed_title = titles.get(feed_url) or str(header.get("title") or feed_id)
+            feed_titles[feed_id] = feed_title
+            feed_urls[feed_id] = feed_url
+            for record in records:
+                if str(record.get("kind") or "article") != "article":
+                    continue
+                body = _read_body_from_record(archive_root, record, cache)
+                if body is None:
+                    continue
+                total += 1
+                stripped = body.strip()
+                lengths[feed_id].append(len(stripped))
+                reason = assess_article(
+                    str(record.get("title") or ""),
+                    stripped,
+                    str(record.get("link") or ""),
+                    skip_roundups=skip_roundups,
+                )
+                if reason:
+                    by_reason[reason] += 1
+                    reason_by_feed[feed_id]["reasons"][reason] += 1
+                elif len(stripped) < 100:
+                    short_notes += 1
+
+    feeds_report = []
+    low_yield = []
+    for feed_id, lens in lengths.items():
+        count = len(lens)
+        if not count:
+            continue
+        median = statistics.median(lens)
+        short_ratio = sum(1 for length in lens if length < 500) / count
+        reasons = reason_by_feed[feed_id]["reasons"]
+        flagged = sum(reasons.values())
+        item = {
+            "feed_id": feed_id,
+            "title": feed_titles.get(feed_id, feed_id),
+            "url": feed_urls.get(feed_id, ""),
+            "articles": count,
+            "median_body_chars": int(median),
+            "short_ratio": round(short_ratio, 3),
+            "flagged": flagged,
+            "reasons": dict(sorted(reasons.items())),
+        }
+        feeds_report.append(item)
+        if count >= 5 and short_ratio >= 0.9:
+            low_yield.append(item)
+
+    feeds_report.sort(key=lambda item: (item["median_body_chars"], -item["articles"]))
+    low_yield.sort(key=lambda item: (-item["articles"], item["median_body_chars"]))
+    return {
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "records": total,
+        "by_reason": dict(sorted(by_reason.items())),
+        "short_notes_kept": short_notes,
+        "low_yield_feed_count": len(low_yield),
+        "low_yield_article_count": sum(item["articles"] for item in low_yield),
+        "low_yield_feeds": low_yield,
+        "feeds": feeds_report,
+    }
+
+
+def _render_audit_markdown(report: dict) -> str:
+    lines = [
+        "# Content Quality Audit",
+        "",
+        f"> Generated at {report['generated_at']}",
+        "",
+        "| Metric | Value |",
+        "|--------|-------|",
+        f"| Scanned articles | {report['records']} |",
+    ]
+    for reason, count in (report.get("by_reason") or {}).items():
+        lines.append(f"| Flagged: {reason} | {count} |")
+    lines.extend(
+        [
+            f"| Flagged total | {sum((report.get('by_reason') or {}).values())} |",
+            f"| Short notes kept (<100 chars, not junk) | {report['short_notes_kept']} |",
+            f"| Low-yield feeds (n>=5, >=90% <500 chars) | {report['low_yield_feed_count']} |",
+            f"| Articles in low-yield feeds | {report['low_yield_article_count']} |",
+            "",
+            "## Low-yield feeds (review for whole-feed skip)",
+            "",
+            "| Articles | Median chars | <500 ratio | Flagged | Feed | URL |",
+            "|----------|--------------|------------|---------|------|-----|",
+        ]
+    )
+    for item in report.get("low_yield_feeds") or []:
+        title = str(item["title"]).replace("|", "\\|")
+        lines.append(
+            f"| {item['articles']} | {item['median_body_chars']} | "
+            f"{item['short_ratio']:.0%} | {item['flagged']} | {title} | {item['url']} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _cmd_audit(args) -> int:
+    report = audit_archive(
+        args.archive,
+        args.feeds,
+        args.feeds_config or None,
+        skip_roundups=not args.no_skip_roundups,
+    )
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(_render_audit_markdown(report), encoding="utf-8")
+    if args.json_out:
+        Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.json_out).write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    flagged = sum(report["by_reason"].values())
+    print(
+        f"Audited {report['records']} article(s): {flagged} flagged "
+        f"({report['by_reason']}), {report['short_notes_kept']} short note(s) kept, "
+        f"{report['low_yield_feed_count']} low-yield feed(s)",
+        flush=True,
+    )
+    return 0
+
+
+def _cmd_curate(args) -> int:
+    summary = curate_archive(
+        args.archive,
+        args.feeds,
+        apply=args.apply,
+        skip_roundups=not args.no_skip_roundups,
+    )
+    if args.json_out:
+        Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.json_out).write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    mode = "applied" if args.apply else "dry-run"
+    print(
+        f"Curation ({mode}): scanned {summary['scanned']}, flagged {summary['flagged']} "
+        f"({summary['by_reason']}), already skipped {summary['already_skipped']}, "
+        f"annotations written {summary['annotations_written']}, "
+        f"read errors {summary['read_errors']}",
+        flush=True,
+    )
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Deterministic content-quality audit and curation (no AI)."
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    audit_parser = subparsers.add_parser(
+        "audit", help="report junk patterns and low-yield feeds"
+    )
+    audit_parser.add_argument("--archive", default="archive")
+    audit_parser.add_argument("--feeds", default="feeds")
+    audit_parser.add_argument("--feeds-config", default="feeds.toml")
+    audit_parser.add_argument("--out", default="", help="write Markdown report")
+    audit_parser.add_argument("--json-out", default="", help="write JSON report")
+    audit_parser.add_argument(
+        "--no-skip-roundups", action="store_true", help="do not count link roundups"
+    )
+    audit_parser.set_defaults(func=_cmd_audit)
+
+    curate_parser = subparsers.add_parser(
+        "curate", help="hide junk articles via append-only skip annotations"
+    )
+    curate_parser.add_argument("--archive", default="archive")
+    curate_parser.add_argument("--feeds", default="feeds")
+    curate_parser.add_argument(
+        "--apply", action="store_true", help="write annotations (default is dry-run)"
+    )
+    curate_parser.add_argument(
+        "--no-skip-roundups", action="store_true", help="do not hide link roundups"
+    )
+    curate_parser.add_argument("--json-out", default="", help="write JSON summary")
+    curate_parser.set_defaults(func=_cmd_curate)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
