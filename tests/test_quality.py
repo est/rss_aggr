@@ -101,6 +101,15 @@ class AssessArticleTests(unittest.TestCase):
             assess_article("Post", "A short but complete personal note.", "https://a.com/1")
         )
 
+    def test_tiny_placeholder_bodies_are_rejected(self):
+        for body in ("摘要", "test", "备忘", "###"):
+            self.assertEqual(
+                assess_article("Post", body, "https://a.com/1"), "text_too_short", body
+            )
+        self.assertIsNone(
+            assess_article("Post", "一首完整的小诗在这里", "https://a.com/1")
+        )
+
     def test_link_roundup_is_rejected_and_can_be_disabled(self):
         body = "\n".join(
             f"- [link {index}](https://example.com/{index})" for index in range(10)

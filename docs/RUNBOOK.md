@@ -66,7 +66,7 @@ pytest -q
 
 - 同一 `rss-collect` 组的运行会排队，不会取消正在运行的采集。
 - `limits.max_feeds = 2000`（按当前活跃源约 1890、12 小时间隔，需要 >= `1890 × 24 / 12 = 3780` 次/天；4 次调度 × 2000 = 8000 次/天上限）；`fetch_deadline_seconds = 1800` 防止慢源把 fetch 拖过 60 分钟 job 上限。
-- `[fetch] full_text_mode = "off"`（默认）：不抓原文。设为 `"short"` 时，feed 摘要过短会尝试回抓原文；失败只保留原摘要，不会让 fetch 失败。
+- `[fetch] full_text_mode = "off"`（默认）：不抓原文。设为 `"short"` 时，feed 摘要过短会尝试回抓原文；仅接受 ≥300 字、比原文多 ≥150 字且 ≥1.5 倍的结果（跳过工具/导航 URL），失败只保留原摘要，不会让 fetch 失败。
 - `[filter] skip_no_full_text = true`：新文章连续 `no_full_text_after` 篇正文短于 `min_full_text_chars` 后自动停用该 feed，`disabled_reason` 为 `rss does not provide full text`；用 `python -m src.feed_state --forget URL` 可恢复。
 - fetch/classify 可以安全重跑：`archive/`、`feeds/` 和 `article_state.json` 按归档坐标/链接/guid 去重；`output/` 只是派生摘要，不再作为去重依据。
 - 分类先追加 annotation，再写 `output/`，最后才标记 `classified`。annotation 写入失败的行保持 `pending`（带 `annotation_error`）并在下一轮重试；不会提交 `classified` 状态，也不会为它写 `output/` 行。

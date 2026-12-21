@@ -550,6 +550,9 @@ def step_fetch():
                 if is_aggregator(r["entries"]):
                     aggregator_feeds += 1
                     state["feeds"][url]["is_aggregator"] = True
+                else:
+                    # Clear stale flags from older detector versions.
+                    state["feeds"][url].pop("is_aggregator", None)
         else:
             mark_failed(state, url, r.get("error", "unknown"))
 

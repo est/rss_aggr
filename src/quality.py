@@ -71,6 +71,8 @@ NAV_ANY_SEGMENTS = frozenset({"search", "tag", "tags", "category", "categories",
 
 NAV_MAX_BODY_CHARS = 200
 STUB_MAX_PROSE_CHARS = 20
+# 1-9 visible characters (e.g. "摘要", "test", "备忘") is never an article.
+TINY_MAX_PROSE_CHARS = 10
 EXCERPT_MAX_PROSE_CHARS = 600
 PAYWALL_MAX_PROSE_CHARS = 800
 WP_TAIL_MAX_REMAINDER_CHARS = 300
@@ -218,7 +220,7 @@ def assess_article(
     """Return a deterministic rejection reason, or ``None`` to keep.
 
     Reasons: ``empty_body``, ``utility_page``, ``excerpt_preview``,
-    ``link_or_image_stub``, ``link_roundup``.
+    ``link_or_image_stub``, ``text_too_short``, ``link_roundup``.
     """
     stripped = (body or "").strip()
     if not stripped:
@@ -232,6 +234,8 @@ def assess_article(
         metrics["links"] or metrics["images"]
     ):
         return "link_or_image_stub"
+    if metrics["prose_chars"] < TINY_MAX_PROSE_CHARS:
+        return "text_too_short"
     if skip_roundups and is_link_roundup(stripped):
         return "link_roundup"
     return None

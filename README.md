@@ -303,8 +303,9 @@ python -m src.quality curate --archive archive --feeds feeds --apply
 
 1. **入库闸门（`[filter] quality_filter = true`）**：`--fetch` 写归档前过滤
    明确垃圾内容 —— 空正文、短正文的导航/归档/搜索页（标题或 URL 判断）、
-   图片/纯链接存根、`[阅读全文]`/会员预览/WP 尾巴、严格链接合集
-   （`skip_link_roundups`）。**不会**按字数一律隐藏短笔记/诗句。
+   图片/纯链接存根、1–9 字占位正文（如 `摘要`/`test`）、`[阅读全文]`/
+   会员预览/WP 尾巴、严格链接合集（`skip_link_roundups`）。**不会**按
+   字数一律隐藏短笔记/诗句。
    连续 `quality_reject_after` 条全部被过滤的源会以
    `disabled_reason = "rss content filtered as low quality"`（`error_kind =
    "low_quality"`）隔离，可用 `src.feed_state --forget URL` 恢复。
@@ -314,7 +315,8 @@ python -m src.quality curate --archive archive --feeds feeds --apply
    命令幂等；workflow 每轮在 classify 后运行 `--curate`。
 3. **源级审计（`src.quality audit`）**：列出低产源（≥5 篇且 ≥90% 正文
    <500 字）供人工确认是否在 `feeds.toml` 设 `skip = true`；不会自动改
-   `feeds.toml`。注意 `is_aggregator` 标记目前误报较多，不作为隔离依据。
+   `feeds.toml`。`is_aggregator` 旧状态里可能残留历史误报，每次成功抓取会
+   刷新清除；该标记目前仍不作为隔离依据。
 
 `full_text_mode` 仍默认 `off`；开启 `short` 时只接受明显更长的提取结果
 （≥300 字、比原文多 ≥150 字且 ≥1.5 倍，跳过工具/导航 URL），不会用短结果

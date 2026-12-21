@@ -196,6 +196,7 @@ site = "https://blog.debuginn.com"
 [[category.feed]]
 title = "isaced"
 url = "http://www.isaced.com/index.xml"
+skip = true
 site = "https://www.isaced.com/"
 
 [[category.feed]]
@@ -349,6 +350,7 @@ site = "https://blog.heysh.xyz/"
 [[category.feed]]
 title = "Frytea's Blog"
 url = "https://www.frytea.com/index.xml"
+skip = true
 site = "https://www.frytea.com"
 
 [[category.feed]]
@@ -551,21 +553,25 @@ site = "https://darmau.co/zh"
 [[category.feed]]
 title = "五分钟学算法"
 url = "https://www.cxyxiaowu.com/feed"
+skip = true
 site = "https://www.cxyxiaowu.com"
 
 [[category.feed]]
 title = "爱写代码的小书童"
 url = "https://zofun.github.io/atom.xml"
+skip = true
 site = "https://zofun.github.io/"
 
 [[category.feed]]
 title = "Teach Talk"
 url = "https://www.ttalk.im/rss.xml"
+skip = true
 site = "https://www.ttalk.im/"
 
 [[category.feed]]
 title = "逐鹿IT-猛猛如玉"
 url = "https://amonxu.com/atom.xml"
+skip = true
 site = "https://amonxu.com/"
 
 [[category.feed]]
@@ -737,6 +743,7 @@ site = "https://dosk.win/"
 [[category.feed]]
 title = "Xieisabug"
 url = "https://www.xiejingyang.com/feed/"
+skip = true
 site = "https://www.xiejingyang.com/"
 
 [[category.feed]]
@@ -752,6 +759,7 @@ site = "https://www.wyr.me/"
 [[category.feed]]
 title = "清竹茶馆博客"
 url = "https://blog.vadxq.com/atom.xml"
+skip = true
 site = "https://blog.vadxq.com"
 
 [[category.feed]]
@@ -762,6 +770,7 @@ site = "https://scottyeung.top/"
 [[category.feed]]
 title = "LarsCheng"
 url = "https://www.larscheng.com/atom.xml"
+skip = true
 site = "https://www.larscheng.com/"
 
 [[category.feed]]
@@ -870,6 +879,7 @@ site = "https://www.ouorz.com"
 [[category.feed]]
 title = "格物致知"
 url = "https://liqiang.io/atom.xml"
+skip = true
 site = "https://liqiang.io"
 
 [[category.feed]]
@@ -900,6 +910,7 @@ site = "https://www.blogofmusic.com"
 [[category.feed]]
 title = "Beyond the Void"
 url = "https://www.byvoid.com/feed"
+skip = true
 site = "https://www.byvoid.com/"
 
 [[category.feed]]
@@ -1099,6 +1110,7 @@ site = "https://wulu.zone/"
 [[category.feed]]
 title = "RAIS"
 url = "https://ai.renyuzhuo.cn/atom.xml"
+skip = true
 site = "https://ai.renyuzhuo.cn"
 
 [[category.feed]]
@@ -1339,6 +1351,7 @@ site = "https://blog.henix.info/"
 [[category.feed]]
 title = "陈仓颉"
 url = "https://imzm.im/feed"
+skip = true
 site = "https://imzm.im"
 
 [[category.feed]]
@@ -1432,6 +1445,7 @@ site = "https://holmesian.org/"
 [[category.feed]]
 title = "张小凯的博客"
 url = "https://jasonkayzk.github.io/atom.xml"
+skip = true
 site = "https://jasonkayzk.github.io/"
 
 [[category.feed]]
@@ -1711,6 +1725,7 @@ site = "https://blog.whuzfb.cn/"
 [[category.feed]]
 title = "Easton Man's Blog"
 url = "https://blog.eastonman.com/feed"
+skip = true
 site = "https://blog.eastonman.com"
 
 [[category.feed]]
@@ -1731,6 +1746,7 @@ site = "https://noionion.top/"
 [[category.feed]]
 title = "方泽强"
 url = "https://zeqiang.fun/index.xml"
+skip = true
 site = "https://zeqiang.fun"
 
 [[category.feed]]
@@ -2106,6 +2122,7 @@ site = "https://www.iots.vip/"
 [[category.feed]]
 title = "程序员充电站"
 url = "https://itcharge.cn/feed/"
+skip = true
 site = "https://itcharge.cn"
 
 [[category.feed]]
@@ -2167,6 +2184,7 @@ site = "https://yinji.org/"
 [[category.feed]]
 title = "林林杂语"
 url = "https://www.xiaozonglin.cn/feed/"
+skip = true
 site = "https://www.xiaozonglin.cn/"
 
 [[category.feed]]
@@ -2324,6 +2342,7 @@ site = "https://shrik3.com"
 [[category.feed]]
 title = "Rei's Blog"
 url = "https://rei.ac/index.xml"
+skip = true
 site = "https://rei.ac/"
 
 [[category.feed]]
@@ -2608,6 +2627,7 @@ site = "https://yipai.me"
 [[category.feed]]
 title = "了迹奇有没"
 url = "https://whrss.com/feed"
+skip = true
 site = "https://whrss.com"
 
 [[category.feed]]
@@ -2663,6 +2683,7 @@ site = "https://mark24code.github.io"
 [[category.feed]]
 title = "翻身猫"
 url = "https://www.zy99.net/feed"
+skip = true
 site = "https://www.zy99.net"
 
 [[category.feed]]
@@ -2739,6 +2760,7 @@ site = "https://www.vinoca.org/"
 [[category.feed]]
 title = "大白最黑のHome"
 url = "https://dabaizuihei.github.io/atom.xml"
+skip = true
 site = "https://dabaizuihei.github.io/"
 
 [[category.feed]]
@@ -2790,6 +2812,7 @@ site = "https://www.bbbbchan.com/"
 [[category.feed]]
 title = "东方星痕"
 url = "https://ystyle.top/atom.xml"
+skip = true
 site = "https://ystyle.top"
 
 [[category.feed]]
@@ -2916,6 +2939,7 @@ site = "https://hgoldfish.com/"
 [[category.feed]]
 title = "xxxx的个人博客"
 url = "https://www.windsong.top/atom.xml"
+skip = true
 site = "https://www.windsong.top"
 
 [[category.feed]]
@@ -3003,6 +3027,7 @@ site = "https://www.cheshirex.com"
 [[category.feed]]
 title = "obaby@mars"
 url = "https://h4ck.org.cn/feed/"
+skip = true
 site = "http://nai.dog"
 
 [[category.feed]]
@@ -3125,6 +3150,7 @@ site = "https://windypath.com"
 [[category.feed]]
 title = "饭喵"
 url = "https://blog.fanmiao.site/feed"
+skip = true
 site = "https://blog.fanmiao.site"
 
 [[category.feed]]
@@ -3192,6 +3218,7 @@ site = "https://my.minecraft.kim"
 [[category.feed]]
 title = "Rehtt's Blog"
 url = "https://rehtt.com/index.php/feed/"
+skip = true
 site = "https://rehtt.com"
 
 [[category.feed]]
@@ -3232,6 +3259,7 @@ site = "https://www.helloseraphine.top/"
 [[category.feed]]
 title = "东评西就"
 url = "https://dongjunke.cn/atom.xml"
+skip = true
 site = "https://dongjunke.cn"
 
 [[category.feed]]
@@ -3267,6 +3295,7 @@ site = "https://ivanli.cc/"
 [[category.feed]]
 title = "Nemo"
 url = "https://nemo.cool/rss"
+skip = true
 site = "https://nemo.cool/"
 
 [[category.feed]]
@@ -3293,6 +3322,7 @@ site = "https://my.toho.red/"
 [[category.feed]]
 title = "哈尔的城堡"
 url = "https://hallee.me/atom"
+skip = true
 site = "https://hallee.me"
 
 [[category.feed]]
@@ -3526,6 +3556,7 @@ site = "https://program-think.blogspot.com"
 [[category.feed]]
 title = "乌云盖雪"
 url = "https://wygxmew.github.io/index.xml"
+skip = true
 site = "https://wygxmew.github.io"
 
 [[category.feed]]
@@ -3597,6 +3628,7 @@ site = "https://bluehe.cn/"
 [[category.feed]]
 title = "一个夏天的年少"
 url = "https://forrestgump618.github.io/atom.xml"
+skip = true
 site = "https://forrestgump618.github.io"
 
 [[category.feed]]
@@ -3638,6 +3670,7 @@ site = "https://imzh.me/"
 [[category.feed]]
 title = "JZ's Rambles"
 url = "https://ramble.imzh.me/index.xml"
+skip = true
 site = "https://ramble.imzh.me/"
 
 [[category.feed]]
@@ -3742,6 +3775,7 @@ site = "https://jame.work/"
 [[category.feed]]
 title = "人生足迹 · 博客平台"
 url = "https://blog.lifebus.top/feed.xml"
+skip = true
 site = "https://blog.lifebus.top"
 
 [[category.feed]]
@@ -3854,6 +3888,7 @@ site = "https://ruufly.github.io/"
 [[category.feed]]
 title = "月石MoonStone"
 url = "https://moonstone.fun/feed/"
+skip = true
 site = "https://moonstone.fun"
 
 [[category.feed]]
@@ -3992,6 +4027,7 @@ site = "https://www.ccgxk.com"
 [[category.feed]]
 title = "DaBai"
 url = "https://ucds.me/feed"
+skip = true
 site = "https://ucds.me"
 
 [[category.feed]]
@@ -4072,6 +4108,7 @@ site = "https://blog.beltfish.cn/"
 [[category.feed]]
 title = "涵哲子居"
 url = "https://afipo.top/rss.xml"
+skip = true
 site = "https://afipo.top/"
 
 [[category.feed]]
@@ -4118,6 +4155,7 @@ site = "https://fuwari.oh1.top/"
 [[category.feed]]
 title = "手里有只毛毛虫"
 url = "https://www.krjojo.com/feed"
+skip = true
 site = "https://www.krjojo.com/"
 
 [[category.feed]]
@@ -4375,6 +4413,7 @@ site = "https://diff.im"
 [[category.feed]]
 title = "blog.knowckx.top"
 url = "https://blog.knowckx.top/rss.xml"
+skip = true
 site = "https://blog.knowckx.top"
 
 [[category.feed]]
@@ -4505,6 +4544,7 @@ site = "https://jksoftcn.com"
 [[category.feed]]
 title = "vhcffh.com"
 url = "https://www.vhcffh.com/rss.xml"
+skip = true
 site = "https://www.vhcffh.com"
 
 [[category.feed]]
@@ -4520,6 +4560,7 @@ site = "https://rayyu.me"
 [[category.feed]]
 title = "https://zhujibu.com"
 url = "https://zhujibu.com/feed"
+skip = true
 site = "https://zhujibu.com"
 
 [[category.feed]]
@@ -4595,6 +4636,7 @@ site = "https://b.ncii.cn"
 [[category.feed]]
 title = "申请站长收录我的博客"
 url = "https://vio.moe/rss.xml"
+skip = true
 site = "https://vio.moe"
 
 [[category.feed]]
@@ -4662,6 +4704,7 @@ site = "https://blog.xu42.com"
 [[category.feed]]
 title = "https://gptkit.eth.limo/"
 url = "https://gptkit.eth.limo/rss.xml"
+skip = true
 site = "https://gptkit.eth.limo"
 
 [[category.feed]]
@@ -4764,6 +4807,7 @@ site = "https://xkhm.net"
 [[category.feed]]
 title = "｜ shinya.click"
 url = "https://shinya.click/rss.xml"
+skip = true
 site = "https://shinya.click"
 
 [[category.feed]]
@@ -4814,6 +4858,7 @@ site = "https://binghub.site"
 [[category.feed]]
 title = "https://ivanvolt.com"
 url = "https://ivanvolt.com/feed"
+skip = true
 site = "https://ivanvolt.com"
 
 [[category.feed]]
@@ -4975,6 +5020,7 @@ site = "https://songxwn.com"
 [[category.feed]]
 title = "Macin"
 url = "https://macin.org/atom.xml"
+skip = true
 site = "https://macin.org"
 
 [[category.feed]]
@@ -5010,6 +5056,7 @@ site = "https://foglog.cn"
 [[category.feed]]
 title = "请求更新博客站点 URL"
 url = "https://www.joomaen.com/feed"
+skip = true
 site = "https://www.joomaen.com"
 
 [[category.feed]]
@@ -5121,6 +5168,7 @@ site = "https://r2wind.cn"
 [[category.feed]]
 title = "搬砖日记"
 url = "https://banzhuanriji.com/rss.xml"
+skip = true
 site = "https://banzhuanriji.com"
 
 [[category.feed]]
@@ -5239,6 +5287,7 @@ site = "https://honmaple.me"
 [[category.feed]]
 title = "Dolingou"
 url = "https://www.dolingou.com/rss/feed.xml"
+skip = true
 site = "https://www.dolingou.com"
 
 [[category.feed]]
@@ -5703,6 +5752,7 @@ site = "https://alili.tech"
 [[category.feed]]
 title = "DIYGod - 写代码是热爱，写到世界充满爱!"
 url = "https://diygod.me/atom.xml"
+skip = true
 site = "https://diygod.me"
 
 [[category.feed]]
@@ -5713,6 +5763,7 @@ site = "https://www.phodal.com"
 [[category.feed]]
 title = "但行好事，莫问前程"
 url = "https://windard.com/feed.xml"
+skip = true
 site = "https://windard.com"
 
 [[category.feed]]
@@ -5733,6 +5784,7 @@ site = "https://kymjs.com"
 [[category.feed]]
 title = "朽儿"
 url = "https://xiuer.medium.com/feed"
+skip = true
 site = "https://xiuer.medium.com"
 
 [[category.feed]]
@@ -5743,6 +5795,7 @@ site = "https://arminli.com"
 [[category.feed]]
 title = "思圆笔记"
 url = "https://hintsnet.com/pimgeek/feed/"
+skip = true
 site = "https://hintsnet.com/"
 
 [[category.feed]]
@@ -5753,6 +5806,7 @@ site = "http://www.shuizilong.com/house"
 [[category.feed]]
 title = "陈沙克日志"
 url = "http://www.chenshake.com/feed/"
+skip = true
 site = "http://www.chenshake.com"
 
 [[category.feed]]
@@ -5763,6 +5817,7 @@ site = "https://chinese.catchen.me"
 [[category.feed]]
 title = "idea's blog"
 url = "http://www.ideawu.net/blog/feed"
+skip = true
 site = "http://www.ideawu.net/blog"
 
 [[category.feed]]
@@ -5794,6 +5849,7 @@ site = "https://immmmm.com"
 [[category.feed]]
 title = "余海峯 David 物理喵 phycat"
 url = "https://hfdavidyu.com/feed/"
+skip = true
 site = "https://hfdavidyu.com"
 
 [[category.feed]]
@@ -5809,11 +5865,13 @@ site = "https://mrpm.cc/"
 [[category.feed]]
 title = "人人都是产品经理——iamsujie"
 url = "http://iamsujie.com/feed/"
+skip = true
 site = "http://iamsujie.com"
 
 [[category.feed]]
 title = "余果的博客"
 url = "http://feeds.feedburner.com/yuguo"
+skip = true
 site = "https://yuguo.us"
 
 [[category.feed]]
@@ -5860,6 +5918,7 @@ site = "https://limboy.me"
 [[category.feed]]
 title = "阿毛的蛋疼地"
 url = "https://xiangwangfeng.com/atom.xml"
+skip = true
 site = "https://xiangwangfeng.com/"
 
 [[category.feed]]
@@ -5875,21 +5934,25 @@ site = "https://blog.est.im/"
 [[category.feed]]
 title = "Wiken"
 url = "https://www.hehuapei.com/feed"
+skip = true
 site = "https://www.hehuapei.com"
 
 [[category.feed]]
 title = "炸裂志"
 url = "https://zh.fyi/rss.xml"
+skip = true
 site = "https://zh.fyi/"
 
 [[category.feed]]
 title = "搞搞震"
 url = "https://www.wujingquan.com/atom.xml"
+skip = true
 site = "https://www.wujingquan.com"
 
 [[category.feed]]
 title = "算法花园"
 url = "https://xiang578.com/atom.xml"
+skip = true
 site = "https://xiang578.com"
 
 [[category.feed]]
@@ -5940,6 +6003,7 @@ site = "https://xzhsh.ch/"
 [[category.feed]]
 title = "FlyingSky's Blog"
 url = "https://blog.fsky7.com/feed"
+skip = true
 site = "https://blog.fsky7.com/"
 
 [[category.feed]]
@@ -5950,6 +6014,7 @@ site = "https://www.jiyang00.cn/"
 [[category.feed]]
 title = "Tianke Youke"
 url = "https://jyzhu.top/atom.xml"
+skip = true
 site = "https://jyzhu.top"
 
 [[category.feed]]
@@ -5965,6 +6030,7 @@ site = "https://www.xlbd.me/"
 [[category.feed]]
 title = "Realcat"
 url = "https://www.vincentqin.tech/atom.xml"
+skip = true
 site = "https://www.vincentqin.tech/"
 
 [[category.feed]]
@@ -5975,11 +6041,13 @@ site = "https://webview.tech/"
 [[category.feed]]
 title = "Yuexun's Blog"
 url = "https://yuexun.me/rss.xml"
+skip = true
 site = "https://yuexun.me/"
 
 [[category.feed]]
 title = "Panda Home"
 url = "https://old-panda.com/feed/"
+skip = true
 site = "https://old-panda.com/"
 
 [[category.feed]]
@@ -5990,6 +6058,7 @@ site = "https://blog.fxcdev.com"
 [[category.feed]]
 title = "CodeSky"
 url = "https://codesky.me/feed/"
+skip = true
 site = "https://codesky.me"
 
 [[category.feed]]
@@ -6000,16 +6069,19 @@ site = "https://sword.studio/"
 [[category.feed]]
 title = "青空之蓝"
 url = "https://blog.ixk.me/feed"
+skip = true
 site = "https://blog.ixk.me"
 
 [[category.feed]]
 title = "炎忍的博客"
 url = "https://blog.imyan.ren/atom.xml"
+skip = true
 site = "https://blog.imyan.ren"
 
 [[category.feed]]
 title = "啊哈呵嗨的博客"
 url = "https://gylidian.js.org/rss2.xml"
+skip = true
 site = "https://gylidian.js.org"
 
 [[category.feed]]
@@ -6025,16 +6097,19 @@ site = "https://www.lfhacks.com/"
 [[category.feed]]
 title = "回未视戒"
 url = "https://huiweishijie.com/feed.xml"
+skip = true
 site = "https://huiweishijie.com"
 
 [[category.feed]]
 title = "CallMeSoul"
 url = "https://callmesoul.cn/rss.xml"
+skip = true
 site = "https://callmesoul.cn"
 
 [[category.feed]]
 title = "Michael翔"
 url = "https://michael728.github.io/atom.xml"
+skip = true
 site = "https://michael728.github.io/"
 
 [[category.feed]]
@@ -6045,11 +6120,13 @@ site = "https://blog.lushuyu.site/"
 [[category.feed]]
 title = "Bryan's Blog"
 url = "https://articles.singee.me/feed/xml"
+skip = true
 site = "https://articles.singee.me/"
 
 [[category.feed]]
 title = "Yuechuan Blog"
 url = "https://yuechuanx.top/atom.xml"
+skip = true
 site = "https://yuechuanx.top/"
 
 [[category.feed]]
@@ -6061,11 +6138,13 @@ skip = true
 [[category.feed]]
 title = "strongwong's Blog"
 url = "https://blog.strongwong.top/atom.xml"
+skip = true
 site = "https://blog.strongwong.top/"
 
 [[category.feed]]
 title = "typeblog"
 url = "https://typeblog.net/rss/"
+skip = true
 site = "https://typeblog.net/"
 
 [[category.feed]]
@@ -6076,6 +6155,7 @@ site = "https://www.kai666666.top/"
 [[category.feed]]
 title = "DuyaoSS"
 url = "https://www.duyaoss.com/feed/"
+skip = true
 site = "https://www.duyaoss.com/"
 
 [[category.feed]]
@@ -6101,6 +6181,7 @@ site = "https://blog.lucien.ink"
 [[category.feed]]
 title = "阳志平的网志"
 url = "https://www.yangzhiping.com/feed.xml"
+skip = true
 site = "https://www.yangzhiping.com/"
 
 [[category.feed]]
@@ -6116,16 +6197,19 @@ site = "https://raincorn.top/"
 [[category.feed]]
 title = "顾宇的研习笔记"
 url = "https://www.guyu.me/posts/index.xml"
+skip = true
 site = "https://www.guyu.me/posts/"
 
 [[category.feed]]
 title = "Inevitable"
 url = "https://www.inevitable.tech/atom.xml"
+skip = true
 site = "https://www.inevitable.tech"
 
 [[category.feed]]
 title = "未知的世界"
 url = "http://lulalap.com/atom.xml"
+skip = true
 site = "http://lulalap.com/"
 
 [[category.feed]]
@@ -6151,6 +6235,7 @@ site = "https://www.jitao.tech/"
 [[category.feed]]
 title = "凉天客栈"
 url = "https://earture.org/atom.xml"
+skip = true
 site = "https://earture.org"
 
 [[category.feed]]
@@ -6166,11 +6251,13 @@ site = "https://leftshadow.com"
 [[category.feed]]
 title = "beyond stars"
 url = "https://beyondstars.xyz/api/feeds/atom"
+skip = true
 site = "https://beyondstars.xyz/"
 
 [[category.feed]]
 title = "一个坏掉的番茄"
 url = "https://tomotoes.com/blog/atom.xml"
+skip = true
 site = "https://tomotoes.com/"
 
 [[category.feed]]
@@ -6191,11 +6278,13 @@ site = "https://wineso.me/blog"
 [[category.feed]]
 title = "老张说思路"
 url = "https://www.aceact.com/feed/"
+skip = true
 site = "https://www.aceact.com"
 
 [[category.feed]]
 title = "L1Yu's Blog - 蓝色的博客"
 url = "https://www.l1yu.com/feed/feed.xml"
+skip = true
 site = "https://www.l1yu.com"
 
 [[category.feed]]
@@ -6211,6 +6300,7 @@ site = "https://feimind.xyz"
 [[category.feed]]
 title = "Dawner"
 url = "https://dawner.top/atom.xml"
+skip = true
 site = "https://dawner.top/"
 
 [[category.feed]]
@@ -6221,6 +6311,7 @@ site = "https://yanhang.me"
 [[category.feed]]
 title = "Ray's Blog"
 url = "https://blog.mk1.io/api/feed"
+skip = true
 site = "https://blog.mk1.io"
 
 [[category.feed]]
@@ -6236,6 +6327,7 @@ site = "https://nalaginrut.com/index"
 [[category.feed]]
 title = "ZedeX"
 url = "https://zedex.cn/feed"
+skip = true
 site = "https://zedex.cn"
 
 [[category.feed]]
@@ -6246,6 +6338,7 @@ site = "https://blog.gavln.com"
 [[category.feed]]
 title = "一杯茶"
 url = "https://www.zuoyu.top/atom.xml"
+skip = true
 site = "https://www.zuoyu.top/"
 
 [[category.feed]]
@@ -6256,6 +6349,7 @@ site = "https://www.clckblog.space/blog/"
 [[category.feed]]
 title = "骁之屋 - 孙天骁的随身记录个人网站"
 url = "https://www.ybusad.com/rss"
+skip = true
 site = "https://www.ybusad.com"
 
 [[category.feed]]
@@ -6271,6 +6365,7 @@ site = "https://wuzhuti.cn"
 [[category.feed]]
 title = "区块链罗宾"
 url = "https://dbarobin.com/feed.xml"
+skip = true
 site = "https://dbarobin.com"
 
 [[category.feed]]
@@ -6296,11 +6391,13 @@ site = "https://owomoe.net/"
 [[category.feed]]
 title = "Jalen"
 url = "https://jalenz.cn/atom.xml"
+skip = true
 site = "https://jalenz.cn/"
 
 [[category.feed]]
 title = "Gowhich"
 url = "https://www.gowhich.com/feed"
+skip = true
 site = "https://www.gowhich.com"
 
 [[category.feed]]
@@ -6311,11 +6408,13 @@ site = "https://blog.yangyk.com/"
 [[category.feed]]
 title = "Platform Thinking +"
 url = "https://pt.plus/rss/"
+skip = true
 site = "https://pt.plus"
 
 [[category.feed]]
 title = "人生這部戲"
 url = "https://www.frank.hk/rss.xml"
+skip = true
 site = "https://www.frank.hk/"
 
 [[category.feed]]
@@ -6326,6 +6425,7 @@ site = "https://blog.dugulingping.com/"
 [[category.feed]]
 title = "Ngzhio's Blog"
 url = "https://ngzhio.github.io/feed.xml"
+skip = true
 site = "https://ngzhio.github.io/"
 
 [[category.feed]]
@@ -6336,6 +6436,7 @@ site = "https://painso.com"
 [[category.feed]]
 title = "小猪"
 url = "https://xiaozhu.dev/index.xml"
+skip = true
 site = "https://xiaozhu.dev"
 
 [[category.feed]]
@@ -6351,6 +6452,7 @@ site = "https://scvoet.me"
 [[category.feed]]
 title = "Diff客旅日记"
 url = "https://diff.im/blog/?feed=rss2"
+skip = true
 site = "https://diff.im/blog/"
 
 [[category.feed]]
@@ -6381,11 +6483,13 @@ site = "https://ambroseren.github.io/test/"
 [[category.feed]]
 title = "Fat Blog - 挺肥的博客"
 url = "https://tingfei.space/index.xml"
+skip = true
 site = "https://tingfei.space/"
 
 [[category.feed]]
 title = "DLog - 李丁的博客"
 url = "https://dingzeyu.li/blog/feed.xml"
+skip = true
 site = "https://dingzeyu.li/blog/"
 
 [[category.feed]]
@@ -6402,6 +6506,7 @@ site = "https://www.kirito41dd.cn"
 [[category.feed]]
 title = "herrkaefer"
 url = "https://herrkaefer.com/feed/"
+skip = true
 site = "https://herrkaefer.com/"
 
 [[category.feed]]
@@ -6437,6 +6542,7 @@ site = "https://moshou.me"
 [[category.feed]]
 title = "崮生 • 一些随笔 🎨"
 url = "https://shenzilong.cn/blog/feed"
+skip = true
 site = "https://shenzilong.cn/"
 
 [[category.feed]]
@@ -6447,6 +6553,7 @@ site = "https://fanyi.news/"
 [[category.feed]]
 title = "没喝的"
 url = "https://blog.nodr.ink/atom.xml"
+skip = true
 site = "https://blog.nodr.ink/"
 
 [[category.feed]]
@@ -6457,6 +6564,7 @@ site = "https://deepinvest.org/"
 [[category.feed]]
 title = "明远的自留地"
 url = "https://blog.mayandev.top/atom.xml"
+skip = true
 site = "https://blog.mayandev.top"
 
 [[category.feed]]
@@ -6483,16 +6591,19 @@ site = "https://fantalovelife.club"
 [[category.feed]]
 title = "王宜楷工作室"
 url = "http://wangyikai.com/feed"
+skip = true
 site = "http://wangyikai.com"
 
 [[category.feed]]
 title = "Saul's Space"
 url = "https://saulnoble.github.io/atom.xml"
+skip = true
 site = "https://saulnoble.github.io/"
 
 [[category.feed]]
 title = "Shuo's Blog"
 url = "https://wushuo.me/atom.xml"
+skip = true
 site = "https://wushuo.me"
 
 [[category.feed]]
@@ -6503,6 +6614,7 @@ site = "https://www.mghio.cn"
 [[category.feed]]
 title = "侯爷的博客"
 url = "https://houye.xyz/atom.xml"
+skip = true
 site = "https://houye.xyz"
 
 [[category.feed]]
@@ -6513,6 +6625,7 @@ site = "https://astrianzheng.cn/"
 [[category.feed]]
 title = "木小丰的博客"
 url = "https://lesofn.com/atom.xml"
+skip = true
 site = "https://lesofn.com/"
 
 [[category.feed]]
@@ -6538,16 +6651,19 @@ site = "https://shoyu.top"
 [[category.feed]]
 title = "sulinehk's blog"
 url = "https://www.sulinehk.com/index.xml"
+skip = true
 site = "https://www.sulinehk.com/"
 
 [[category.feed]]
 title = "叶开博客"
 url = "https://qq.md/feed/"
+skip = true
 site = "https://qq.md/"
 
 [[category.feed]]
 title = "Shiau"
 url = "https://shiau.xyz/atom.xml"
+skip = true
 site = "https://shiau.xyz"
 
 [[category.feed]]
@@ -6558,6 +6674,7 @@ site = "https://blog.murphyyi.com"
 [[category.feed]]
 title = "一只会敲代码的Sheep"
 url = "https://codeyang.pages.dev/atom.xml"
+skip = true
 site = "https://codeyang.pages.dev/"
 
 [[category.feed]]
@@ -6583,11 +6700,13 @@ site = "https://blog.cyfan.top"
 [[category.feed]]
 title = "hiDandelion's Space"
 url = "https://www.hidandelion.com/rss"
+skip = true
 site = "https://www.hidandelion.com"
 
 [[category.feed]]
 title = "Fl0w3r"
 url = "https://yousazoe.top/atom.xml"
+skip = true
 site = "https://yousazoe.top"
 
 [[category.feed]]
@@ -6598,31 +6717,37 @@ site = "https://blog.lihaoya.com"
 [[category.feed]]
 title = "mengtnt的Blog"
 url = "https://mengtnt.com/rss"
+skip = true
 site = "https://mengtnt.com/"
 
 [[category.feed]]
 title = "Amphibia"
 url = "https://iaarwu.github.io/index.xml"
+skip = true
 site = "https://iaarwu.github.io/"
 
 [[category.feed]]
 title = "Sanzo's Blog"
 url = "https://sanzo.top/atom.xml"
+skip = true
 site = "https://sanzo.top/"
 
 [[category.feed]]
 title = "7gugu's Blog"
 url = "https://www.7gugu.com/feed/"
+skip = true
 site = "https://www.7gugu.com"
 
 [[category.feed]]
 title = "程序员忆初"
 url = "https://www.developerastrid.com/index.xml"
+skip = true
 site = "https://www.developerastrid.com/"
 
 [[category.feed]]
 title = "阿航的技术小站"
 url = "https://www.bugcatt.com/feed"
+skip = true
 site = "https://www.bugcatt.com/"
 
 [[category.feed]]
@@ -6634,6 +6759,7 @@ site = "https://zkpeace.com"
 [[category.feed]]
 title = "LitStronger's notes"
 url = "http://fetchrss.com/rss/60e1767cf877a4023a2caee260e176387504cf483957bf43.xml"
+skip = true
 site = "https://liaoyq.club/"
 
 [[category.feed]]
@@ -6655,11 +6781,13 @@ site = "https://ifmet.cn/"
 [[category.feed]]
 title = "旅行者的随想"
 url = "https://besscroft.com/rss.xml"
+skip = true
 site = "https://besscroft.com/"
 
 [[category.feed]]
 title = "3号实验室"
 url = "https://www.labno3.com/feed/"
+skip = true
 site = "https://www.labno3.com/"
 
 [[category.feed]]
@@ -6690,6 +6818,7 @@ site = "https://marwin.cn/"
 [[category.feed]]
 title = "Acmic"
 url = "https://acmic.top/feed"
+skip = true
 site = "https://acmic.top/"
 
 [[category.feed]]
@@ -6700,16 +6829,19 @@ site = "https://imzhanghao.com/"
 [[category.feed]]
 title = "周良博客"
 url = "https://imzl.com/feed/"
+skip = true
 site = "https://imzl.com/"
 
 [[category.feed]]
 title = "nojsja'个人博客"
 url = "https://nojsja.github.io/blogs/atom.xml"
+skip = true
 site = "https://nojsja.github.io/blogs/"
 
 [[category.feed]]
 title = "itgoyo's blog"
 url = "https://itgoyo.github.io/atom.xml"
+skip = true
 site = "https://itgoyo.github.io/"
 
 [[category.feed]]
@@ -6740,16 +6872,19 @@ site = "http://gtdstudy.com/"
 [[category.feed]]
 title = "Godot's Blog"
 url = "https://iamgodot.com/posts/index.xml"
+skip = true
 site = "https://iamgodot.com"
 
 [[category.feed]]
 title = "White Space"
 url = "https://whites.space/feed"
+skip = true
 site = "https://whites.space"
 
 [[category.feed]]
 title = "icebreaker"
 url = "https://www.icebreaker.top/rss.xml"
+skip = true
 site = "https://www.icebreaker.top"
 
 [[category.feed]]
@@ -6765,6 +6900,7 @@ site = "https://zuopin.jingluole.com/"
 [[category.feed]]
 title = "2BAB 的工程博客"
 url = "https://2bab.me/atom.xml"
+skip = true
 site = "https://2bab.me/"
 
 [[category.feed]]
@@ -6775,46 +6911,55 @@ site = "https://blog.licaoz.com"
 [[category.feed]]
 title = "千古壹号"
 url = "https://qianguyihao.com/atom.xml"
+skip = true
 site = "https://www.qianguyihao.com"
 
 [[category.feed]]
 title = "Kevin Blog"
 url = "https://blog.kevinzhow.com/rss/"
+skip = true
 site = "https://blog.kevinzhow.com/"
 
 [[category.feed]]
 title = "素履独行"
 url = "https://blog.yuanpei.me/atom.xml"
+skip = true
 site = "https://blog.yuanpei.me"
 
 [[category.feed]]
 title = "Yuk的部落格"
 url = "https://blog.yuk7.com/atom.xml"
+skip = true
 site = "https://blog.yuk7.com/"
 
 [[category.feed]]
 title = "LのWorld"
 url = "https://lllgoyour.com/feed/"
+skip = true
 site = "https://lllgoyour.com/"
 
 [[category.feed]]
 title = "一颗小树"
 url = "https://yeshu.cloud/atom.xml"
+skip = true
 site = "https://yeshu.cloud/"
 
 [[category.feed]]
 title = "jtr109's Castle"
 url = "https://www.jtr109.com/index.xml"
+skip = true
 site = "https://jtr109.com"
 
 [[category.feed]]
 title = "乔克叔叔的床边故事"
 url = "https://lifeodyssey.github.io/atom.xml"
+skip = true
 site = "https://lifeodyssey.github.io/"
 
 [[category.feed]]
 title = "Wenxuan 1999"
 url = "https://www.whexy.com/feed/feed.xml"
+skip = true
 site = "https://www.whexy.com"
 
 [[category.feed]]
@@ -6825,6 +6970,7 @@ site = "https://xsn123.top"
 [[category.feed]]
 title = "罗二德"
 url = "https://lorde627.xyz/atom.xml"
+skip = true
 site = "https://Lorde627.xyz"
 
 [[category.feed]]
@@ -6835,6 +6981,7 @@ site = "https://blog.gd1214b.icu/"
 [[category.feed]]
 title = "陈昱行博客"
 url = "https://blog.yuhang.ch/index.xml"
+skip = true
 site = "https://blog.yuhang.ch"
 
 [[category.feed]]
@@ -6845,6 +6992,7 @@ site = "https://bninecoding.com/"
 [[category.feed]]
 title = "杂烩饭"
 url = "https://zahui.fan/index.xml"
+skip = true
 site = "https://zahui.fan"
 
 [[category.feed]]
@@ -6870,11 +7018,13 @@ site = "https://jdqiong.cn/"
 [[category.feed]]
 title = "Frange Zone｜Xu's Blog"
 url = "https://frangezone.github.io/index.xml"
+skip = true
 site = "https://frangezone.github.io"
 
 [[category.feed]]
 title = "后端工程师"
 url = "https://hdgcs.com/feed.xml"
+skip = true
 site = "https://hdgcs.com"
 
 [[category.feed]]
@@ -6900,6 +7050,7 @@ site = "https://www.fancraft.top"
 [[category.feed]]
 title = "Jieran233's Blog"
 url = "https://jieran233.github.io/feed.xml"
+skip = true
 site = "https://jieran233.github.io/"
 
 [[category.feed]]
@@ -6915,6 +7066,7 @@ site = "https://shicheng.cool"
 [[category.feed]]
 title = "D2PE"
 url = "https://d2pe.com/atom.xml"
+skip = true
 site = "https://d2pe.com"
 
 [[category.feed]]
@@ -6930,6 +7082,7 @@ site = "https://pinlyu.com"
 [[category.feed]]
 title = "MegaMU个人站"
 url = "https://megamu.icu/feed.xml"
+skip = true
 site = "https://megamu.icu/"
 
 [[category.feed]]
@@ -6940,6 +7093,7 @@ site = "https://yonniye.com"
 [[category.feed]]
 title = "Cubik的小站"
 url = "https://cubik65536.top/atom.xml"
+skip = true
 site = "http://cubik65536.top/"
 
 [[category.feed]]
@@ -6965,6 +7119,7 @@ site = "https://www.imcao.cn/"
 [[category.feed]]
 title = "NoneData"
 url = "https://www.nonedata.com/rss.xml"
+skip = true
 site = "https://www.nonedata.com/"
 
 [[category.feed]]
@@ -6985,6 +7140,7 @@ site = "https://bqyang.top/"
 [[category.feed]]
 title = "DAVID'S BLOG"
 url = "https://blog.blahaj.uk/feed"
+skip = true
 site = "https://blog.blahaj.uk/"
 
 [[category.feed]]
@@ -7005,6 +7161,7 @@ site = "https://chestnutheng.cn/"
 [[category.feed]]
 title = "Chancel's blog"
 url = "https://www.chancel.me/rest/api/v1/feed"
+skip = true
 site = "https://www.chancel.me/"
 
 [[category.feed]]
@@ -7025,6 +7182,7 @@ site = "https://www.yukicat.net/"
 [[category.feed]]
 title = "是非题"
 url = "https://www.shifeiti.com/atom.xml"
+skip = true
 site = "https://www.shifeiti.com"
 
 [[category.feed]]
@@ -7035,11 +7193,13 @@ site = "https://linshenkx.cn"
 [[category.feed]]
 title = "zguishen's blog"
 url = "https://zguishen.com/atom.xml"
+skip = true
 site = "https://zguishen.com"
 
 [[category.feed]]
 title = "matsuri's neverland"
 url = "https://matsuri.site/atom.xml"
+skip = true
 site = "https://matsuri.site/"
 
 [[category.feed]]
@@ -7055,11 +7215,13 @@ site = "https://blog.storycn.cn/"
 [[category.feed]]
 title = "布鲁斯鱼的奇思乱想"
 url = "https://emergencyexit.xyz/feed.xml"
+skip = true
 site = "https://emergencyexit.xyz/"
 
 [[category.feed]]
 title = "ocero的博客"
 url = "https://oceroblogentry.metalstudio.top/rss.xml"
+skip = true
 site = "https://oceroblogentry.metalstudio.top/"
 
 [[category.feed]]
@@ -7070,21 +7232,25 @@ site = "https://www.zh996.com/"
 [[category.feed]]
 title = "Finisky Garden"
 url = "https://finisky.github.io/atom.xml"
+skip = true
 site = "https://finisky.github.io/"
 
 [[category.feed]]
 title = "Qiuyuair的自留地"
 url = "https://qiuyuair.com/feed/"
+skip = true
 site = "https://qiuyuair.com/"
 
 [[category.feed]]
 title = "阿猫的博客"
 url = "https://ameow.xyz/atom.xml"
+skip = true
 site = "https://ameow.xyz/"
 
 [[category.feed]]
 title = "流年石刻"
 url = "https://www.timeshike.com/atom.xml"
+skip = true
 site = "https://www.timeshike.com/"
 
 [[category.feed]]
@@ -7095,11 +7261,13 @@ site = "https://blog.cserwen.com/"
 [[category.feed]]
 title = "云萧的咕咕屋"
 url = "https://blog.crrashh.com/feed"
+skip = true
 site = "https://blog.crrashh.com/"
 
 [[category.feed]]
 title = "xiongxinwei的个人博客"
 url = "https://nsddd.top/rss.xml"
+skip = true
 site = "https://nsddd.top/"
 
 [[category.feed]]
@@ -7110,11 +7278,13 @@ site = "https://www.supereggs.cn"
 [[category.feed]]
 title = "Eren Zhao"
 url = "https://zhaochenyang20.github.io/atom.xml"
+skip = true
 site = "https://zhaochenyang20.github.io/"
 
 [[category.feed]]
 title = "子来园"
 url = "https://simplecoding.fun/index.xml"
+skip = true
 site = "https://simplecoding.fun/"
 
 [[category.feed]]
@@ -7125,6 +7295,7 @@ site = "https://ligdy.com/"
 [[category.feed]]
 title = "SeerSu"
 url = "https://suus.me/index.xml"
+skip = true
 site = "https://suus.me/"
 
 [[category.feed]]
@@ -7135,11 +7306,13 @@ site = "https://penghh.fun"
 [[category.feed]]
 title = "小赵博客 - XiaoZhao233"
 url = "https://blog.xiaozhao233.top/feed/"
+skip = true
 site = "https://blog.xiaozhao233.top"
 
 [[category.feed]]
 title = "YuZhangWang的领域"
 url = "https://yuzhang.wang/atom.xml"
+skip = true
 site = "https://yuzhang.wang/"
 
 [[category.feed]]
@@ -7150,11 +7323,13 @@ site = "https://yiliang.site/"
 [[category.feed]]
 title = "tj‘sblog_无聊项目聚集地"
 url = "https://www.tjsite.cn/feed.php"
+skip = true
 site = "https://www.tjsite.cn/"
 
 [[category.feed]]
 title = "EAimTY 的博客"
 url = "https://www.eaimty.com/feed/"
+skip = true
 site = "https://www.eaimty.com/"
 
 [[category.feed]]
@@ -7185,6 +7360,7 @@ site = "https://stephenleng.com/"
 [[category.feed]]
 title = "阿啊阿吖丁"
 url = "https://4ading.com/feed/"
+skip = true
 site = "https://4ading.com/"
 
 [[category.feed]]
@@ -7210,6 +7386,7 @@ site = "https://www.anjhon.top/"
 [[category.feed]]
 title = "膨胀的面包"
 url = "https://blog.wangtwothree.com/feed"
+skip = true
 site = "https://blog.wangtwothree.com/"
 
 [[category.feed]]
@@ -7230,11 +7407,13 @@ site = "https://magren.me/"
 [[category.feed]]
 title = "AlexSJC 的博客"
 url = "https://www.alexsjc.top/atom.xml"
+skip = true
 site = "https://www.alexsjc.top/"
 
 [[category.feed]]
 title = "Ethan's Wiki"
 url = "https://wiki-mkdocs-topaz.vercel.app/feed_rss_updated.xml"
+skip = true
 site = "https://wiki-mkdocs-topaz.vercel.app"
 
 [[category.feed]]
@@ -7245,6 +7424,7 @@ site = "https://n-xin.com"
 [[category.feed]]
 title = "月落星河Tsukistar"
 url = "https://www.tsukistar.fun/atom.xml"
+skip = true
 site = "https://www.tsukistar.fun"
 
 [[category.feed]]
@@ -7255,6 +7435,7 @@ site = "http://www.cyrilstudio.top/"
 [[category.feed]]
 title = "万圣节恶魔的领地"
 url = "https://cytrogen.icu/atom.xml"
+skip = true
 site = "https://cytrogen.icu/"
 
 [[category.feed]]
@@ -7300,11 +7481,13 @@ site = "https://nekow.cn/"
 [[category.feed]]
 title = "Enderfga's blog"
 url = "https://enderfga.cn/atom.xml"
+skip = true
 site = "https://enderfga.cn/"
 
 [[category.feed]]
 title = "szhshp 的第三边境研究所"
 url = "https://szhshp.org/sitemap.xml"
+skip = true
 site = "https://szhshp.org/"
 
 [[category.feed]]
@@ -7320,6 +7503,7 @@ site = "https://ming5ming.xlog.app/"
 [[category.feed]]
 title = "牧尘的网络日志"
 url = "https://www.dreamlyn.cn/feed"
+skip = true
 site = "https://www.dreamlyn.cn/"
 
 [[category.feed]]
@@ -7330,6 +7514,7 @@ site = "https://yusank.space"
 [[category.feed]]
 title = "MiaoHN's Blog"
 url = "https://miaohn.github.io/index.xml"
+skip = true
 site = "https://miaohn.github.io"
 
 [[category.feed]]
@@ -7340,6 +7525,7 @@ site = "https://phpreturn.com"
 [[category.feed]]
 title = "破碎千秋"
 url = "https://breakinglead.github.io/atom.xml"
+skip = true
 site = "https://breakinglead.github.io"
 
 [[category.feed]]
@@ -7365,6 +7551,7 @@ site = "https://royc30ne.com"
 [[category.feed]]
 title = "千古八方的博客"
 url = "https://rangotec.com/feed"
+skip = true
 site = "https://rangotec.com"
 
 [[category.feed]]
@@ -7380,16 +7567,19 @@ site = "https://www.smiletoyou.cn/"
 [[category.feed]]
 title = "AlexSJC 的博客"
 url = "https://blog.c3c.one/feed"
+skip = true
 site = "https://blog.c3c.one/"
 
 [[category.feed]]
 title = "流金岁月"
 url = "https://iliu.org/feed"
+skip = true
 site = "https://iliu.org/"
 
 [[category.feed]]
 title = "Darren blog"
 url = "https://blog.darrenzzy.cn/atom.xml"
+skip = true
 site = "https://blog.darrenzzy.cn/"
 
 [[category.feed]]
@@ -7400,16 +7590,19 @@ site = "http://linglan01.cn/"
 [[category.feed]]
 title = "Ripple's blog"
 url = "https://hiripple.com/feed"
+skip = true
 site = "https://hiripple.com"
 
 [[category.feed]]
 title = "识文解意的爱书人"
 url = "http://yyy.zone/rss"
+skip = true
 site = "http://yyy.zone/"
 
 [[category.feed]]
 title = "豆逗子的小黑屋"
 url = "https://weaxsey.org/index.html"
+skip = true
 site = "https://weaxsey.org"
 
 [[category.feed]]
@@ -7425,6 +7618,7 @@ site = "https://xlog.me"
 [[category.feed]]
 title = "trudbot's blog"
 url = "https://trudbot.cn/atom.xml"
+skip = true
 site = "https://trudbot.cn"
 
 [[category.feed]]
@@ -7485,6 +7679,7 @@ site = "https://leonfong.me"
 [[category.feed]]
 title = "Ivan's Timeline"
 url = "https://tl.ivanli.cc/u/1/rss.xml"
+skip = true
 site = "https://tl.ivanli.cc/"
 
 [[category.feed]]
@@ -7501,6 +7696,7 @@ site = "https://www.xmylog.com/"
 [[category.feed]]
 title = "Krysztal的书桌"
 url = "https://blog.krysztal.dev/atom.xml"
+skip = true
 site = "https://blog.krysztal.dev"
 
 [[category.feed]]
@@ -7531,6 +7727,7 @@ site = "https://ymiir.top/"
 [[category.feed]]
 title = "Jason Lee的个人博客"
 url = "https://blog.jasonleehere.com/atom.xml"
+skip = true
 site = "https://blog.jasonleehere.com/"
 
 [[category.feed]]
@@ -7541,11 +7738,13 @@ site = "https://www.krkr2.xyz/"
 [[category.feed]]
 title = "秋澪Akimio"
 url = "https://blog.akimio.top/rss2.xml/"
+skip = true
 site = "https://blog.akimio.top/"
 
 [[category.feed]]
 title = "booop"
 url = "https://booop.net/feed/"
+skip = true
 site = "https://booop.net/"
 
 [[category.feed]]
@@ -7571,6 +7770,7 @@ site = "https://yuanj.top/"
 [[category.feed]]
 title = "云无心天天向上"
 url = "https://yangk.net/blog/rss.xml"
+skip = true
 site = "https://yangk.net/blog/"
 
 [[category.feed]]
@@ -7601,6 +7801,7 @@ site = "https://www.8ug.icu"
 [[category.feed]]
 title = "胡说"
 url = "https://blog.zhangyingwei.com/index.xml"
+skip = true
 site = "https://blog.zhangyingwei.com/"
 
 [[category.feed]]
@@ -7611,16 +7812,19 @@ site = "https://path2exile.com/"
 [[category.feed]]
 title = "Innomad一挪迈"
 url = "https://innomad.io/feed"
+skip = true
 site = "https://innomad.io"
 
 [[category.feed]]
 title = "CuB3y0nd's Writings"
 url = "https://www.cubeyond.net/feed.xml"
+skip = true
 site = "https://cubeyond.net"
 
 [[category.feed]]
 title = "游钓四方"
 url = "https://lhasa.icu/atom.xml"
+skip = true
 site = "https://lhasa.icu/"
 
 [[category.feed]]
@@ -7656,6 +7860,7 @@ site = "https://blog.wexiami.com"
 [[category.feed]]
 title = "用中文编程"
 url = "http://codeinchinese.com/feed.xml"
+skip = true
 site = "http://codeinchinese.com/"
 
 [[category.feed]]
@@ -7677,16 +7882,19 @@ site = "https://arckive.cn"
 [[category.feed]]
 title = "A small world of unnamedtat"
 url = "https://unnamedtat.xyz/rss.xml"
+skip = true
 site = "https://unnamedtat.xyz"
 
 [[category.feed]]
 title = "尼普学种花"
 url = "https://kneep.github.io/index.xml"
+skip = true
 site = "https://kneep.github.io"
 
 [[category.feed]]
 title = "数据仓库技术"
 url = "https://www.dwsql.com/interview"
+skip = true
 site = "https://www.dwsql.com/"
 
 [[category.feed]]
@@ -7703,6 +7911,7 @@ site = "https://linzihao.com"
 [[category.feed]]
 title = "smile 的博客花园"
 url = "https://nsddd.top/zh/posts/index.xml"
+skip = true
 site = "https://nsddd.top/zh"
 
 [[category.feed]]
@@ -7778,11 +7987,13 @@ site = "https://yvling.cn/"
 [[category.feed]]
 title = "崔鹏飞的blog"
 url = "https://cuipengfei.me/atom.xml"
+skip = true
 site = "https://cuipengfei.me/"
 
 [[category.feed]]
 title = "Bolaxious 的小站"
 url = "http://bolaxious.fun/rss.xml"
+skip = true
 site = "http://bolaxious.fun/"
 
 [[category.feed]]
@@ -7798,11 +8009,13 @@ site = "https://blog.cugxuan.cn"
 [[category.feed]]
 title = "Rolenx"
 url = "https://blog.yesord.top/atom.xml"
+skip = true
 site = "https://home.yesord.top/"
 
 [[category.feed]]
 title = "春水煎茶"
 url = "https://writings.sh/feed"
+skip = true
 site = "https://writings.sh/"
 
 [[category.feed]]
@@ -7833,6 +8046,7 @@ site = "https://www.hfwas.tech"
 [[category.feed]]
 title = "DailyMinz"
 url = "https://dailyminz.org/atom.xml"
+skip = true
 site = "https://dailyminz.org"
 
 [[category.feed]]
@@ -7843,11 +8057,13 @@ site = "https://blog.fuxieyi.top/"
 [[category.feed]]
 title = "NBlog"
 url = "https://nocp.space/rss/feed.json"
+skip = true
 site = "https://blog.nocp.space/"
 
 [[category.feed]]
 title = "Kevin's Blog"
 url = "https://kevintan.pro/sitemap.xml"
+skip = true
 site = "https://kevintan.pro/"
 
 [[category.feed]]
@@ -7873,6 +8089,7 @@ site = "https://hankmo.com"
 [[category.feed]]
 title = "闪电的自留地"
 url = "https://blog.lyujp.com/sitemap.xml"
+skip = true
 site = "https://blog.lyujp.com"
 
 [[category.feed]]
@@ -7884,6 +8101,7 @@ skip = true
 [[category.feed]]
 title = "Paul Graham"
 url = "http://www.aaronsw.com/2002/feeds/pg.atom"
+skip = true
 site = "http://www.paulgraham.com"
 
 [[category.feed]]
@@ -7894,6 +8112,7 @@ site = "https://yingjiezhao.com"
 [[category.feed]]
 title = "请求收录博客"
 url = "https://jiaoyuan.org/index.xml"
+skip = true
 site = "https://jiaoyuan.org"
 
 [[category.feed]]
@@ -7909,6 +8128,7 @@ site = "https://www.taober.blog"
 [[category.feed]]
 title = "申请博客收录"
 url = "https://137606117.xyz/rss.xml"
+skip = true
 site = "https://137606117.xyz"
 
 [[category.feed]]
@@ -7945,6 +8165,7 @@ site = "https://blog.cscnk52.me"
 [[category.feed]]
 title = "星河"
 url = "https://mingzaily.github.io/rss.xml"
+skip = true
 site = "https://mingzaily.github.io"
 
 [[category.feed]]
@@ -7981,6 +8202,7 @@ site = "https://blog.jaxwang28.top"
 [[category.feed]]
 title = "博客：极客死亡计划"
 url = "https://www.geedea.pro/posts/index.xml"
+skip = true
 site = "https://www.geedea.pro"
 
 [[category.feed]]
@@ -8002,6 +8224,7 @@ site = "https://wiki.sanxian.tech"
 [[category.feed]]
 title = "博客： datahonor.com/blog"
 url = "https://datahonor.com/feed_rss_created"
+skip = true
 site = "https://datahonor.com"
 
 [[category.feed]]
@@ -8022,6 +8245,7 @@ site = "https://halo.chenkeyan.com"
 [[category.feed]]
 title = "Flyan Lu's Blog"
 url = "https://fanlumaster.github.io/atom.xml"
+skip = true
 site = "https://fanlumaster.github.io"
 
 [[category.feed]]
@@ -8037,11 +8261,13 @@ site = "https://blog.chendi.link"
 [[category.feed]]
 title = "TomoeMami"
 url = "https://tomoemami.github.io/blog/rss.xml"
+skip = true
 site = "https://tomoemami.github.io"
 
 [[category.feed]]
 title = "月青悠"
 url = "https://vccv.cc/index.xml"
+skip = true
 site = "https://vccv.cc"
 
 [[category.feed]]
@@ -8062,11 +8288,13 @@ site = "https://www.brmys.top"
 [[category.feed]]
 title = "白日梦与诗"
 url = "https://app.follow.is/share/feeds/64989080190457856"
+skip = true
 site = "https://app.follow.is"
 
 [[category.feed]]
 title = "申请修改已有收录： noicdi.com"
 url = "https://www.noicdi.com/atom.xml"
+skip = true
 site = "https://www.noicdi.com"
 
 [[category.feed]]
@@ -8093,6 +8321,7 @@ site = "https://www.quji.org"
 [[category.feed]]
 title = "August's Blog"
 url = "https://blog.august.hk/feeds/posts/default"
+skip = true
 site = "https://blog.august.hk"
 
 [[category.feed]]
@@ -8118,6 +8347,7 @@ site = "https://www.cboxes.icu"
 [[category.feed]]
 title = "https://blog.naixi.net"
 url = "https://blog.naixi.net/feed/"
+skip = true
 site = "https://blog.naixi.net"
 
 [[category.feed]]
@@ -8138,6 +8368,7 @@ site = "https://blog.bg7zag.com"
 [[category.feed]]
 title = "https://www.aprdec.top"
 url = "https://www.aprdec.top/feed/"
+skip = true
 site = "https://www.aprdec.top"
 
 [[category.feed]]
@@ -8153,6 +8384,7 @@ site = "https://prisonlog.com"
 [[category.feed]]
 title = "blog.goalonez.site"
 url = "https://blog.goalonez.site/feed"
+skip = true
 site = "https://blog.goalonez.site"
 
 [[category.feed]]
@@ -8163,11 +8395,13 @@ site = "https://pingx.sh"
 [[category.feed]]
 title = "https://mutou.men"
 url = "https://mutou.men/index.xml"
+skip = true
 site = "https://mutou.men"
 
 [[category.feed]]
 title = "http://gallery.selfboot.cn/"
 url = "https://gallery.selfboot.cn/sitemap-index.xml"
+skip = true
 site = "https://gallery.selfboot.cn"
 
 [[category.feed]]
@@ -8209,11 +8443,13 @@ site = "https://blog.besscroft.com"
 [[category.feed]]
 title = "《大橘和朋友们的周刊》： rrorangeandfriends.site"
 url = "https://rrorangeandfriends.site/feed.xml"
+skip = true
 site = "https://rrorangeandfriends.site"
 
 [[category.feed]]
 title = "https://www.aolifu.org/rss/feed.xml"
 url = "https://www.aolifu.org/rss/feed.xml"
+skip = true
 site = "https://www.aolifu.org"
 
 [[category.feed]]
@@ -8224,6 +8460,7 @@ site = "https://blog.7wate.com"
 [[category.feed]]
 title = "FAV0 周刊"
 url = "https://fav0.com/feed.xml"
+skip = true
 site = "https://fav0.com"
 
 [[category.feed]]
@@ -8279,6 +8516,7 @@ site = "https://blog.sayori.org/"
 [[category.feed]]
 title = "星觅海的博客"
 url = "https://www.xmhai.cn/rss.xml"
+skip = true
 site = "https://www.xmhai.cn/"
 
 [[category.feed]]
@@ -8299,6 +8537,7 @@ site = "https://livk30.github.io/"
 [[category.feed]]
 title = "冰冻大西瓜的博客"
 url = "https://bddxg.top/feed.rss"
+skip = true
 site = "https://bddxg.top/"
 
 [[category.feed]]
@@ -8340,6 +8579,7 @@ site = "https://blog.sxizhuo.cn/"
 [[category.feed]]
 title = "My Mods"
 url = "https://dayzmod.kdns.fr/rss.xml"
+skip = true
 site = "https://dayzmod.kdns.fr/"
 
 [[category.feed]]
@@ -8397,6 +8637,7 @@ priority = 10
 [[category.feed]]
 title = "MOMB闲谈"
 url = "https://www.momb.top/rss/feed.xml"
+skip = true
 site = "https://www.momb.top"
 priority = 10
 
@@ -8415,6 +8656,7 @@ priority = 10
 [[category.feed]]
 title = "戈壁有耳"
 url = "https://www.zhanggeer.net/feed/"
+skip = true
 site = "https://www.zhanggeer.net/"
 priority = 10
 
@@ -8446,6 +8688,7 @@ priority = 10
 [[category.feed]]
 title = "LiaoKe的博客"
 url = "https://blog.liao-ke.com/index.xml"
+skip = true
 site = "https://blog.liao-ke.com"
 priority = 10
 
@@ -8685,6 +8928,7 @@ priority = 10
 [[category.feed]]
 title = "智客"
 url = "https://zicq.com/sitemap.xml"
+skip = true
 site = "https://zicq.com/"
 priority = 10
 
@@ -8741,6 +8985,7 @@ priority = 10
 [[category.feed]]
 title = "青雲的博客"
 url = "https://www.echovic.com/rss.xml"
+skip = true
 site = "https://www.echovic.com"
 priority = 10
 
@@ -8947,6 +9192,7 @@ priority = 10
 [[category.feed]]
 title = "永夜"
 url = "https://www.shuijingwanwq.com/feed/"
+skip = true
 site = "https://www.shuijingwanwq.com/"
 priority = 10
 
@@ -9108,6 +9354,7 @@ priority = 10
 [[category.feed]]
 title = "MukunJin"
 url = "https://mukunjin.com/posts/index.xml"
+skip = true
 site = "https://mukunjin.com"
 priority = 10
 
@@ -9303,6 +9550,7 @@ priority = 10
 [[category.feed]]
 title = "Tinker Log"
 url = "https://tinkerlog.dpdns.org/index.xml"
+skip = true
 site = "https://tinkerlog.dpdns.org/"
 priority = 10
 
@@ -9383,6 +9631,7 @@ priority = 10
 [[category.feed]]
 title = "书影行旅 Travels Through Books and Movie"
 url = "https://blook.lovestoblog.com/feed/"
+skip = true
 site = "https://blook.lovestoblog.com/"
 priority = 10
 
@@ -9407,6 +9656,7 @@ priority = 10
 [[category.feed]]
 title = "Evan Windproof"
 url = "https://evan.v-1.top/rss.xml"
+skip = true
 site = "https://evan.v-1.top/"
 priority = 10
 
@@ -9539,6 +9789,7 @@ priority = 10
 [[category.feed]]
 title = "ForDeer博客"
 url = "https://blog.imuxuan.com/feed"
+skip = true
 site = "https://blog.imuxuan.com"
 priority = 10
 

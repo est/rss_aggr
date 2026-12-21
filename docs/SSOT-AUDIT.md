@@ -268,3 +268,13 @@ feeds_dir = "feeds"
 | `output/` 不能反向重建 | 只是派生摘要 | 不影响正确性；需要时从旧 cache/data 副本取回 |
 | 索引全量重建会丢 annotation | `--rebuild-indexes` 仍是全量 | 优先 `--repair-indexes`；必须 rebuild 时先备份 |
 | legacy 工具仍在 | `src/archive.py`、`scripts/migrate_branches.sh`、远端 `gh-pages` | 迁移稳定后删除远端 `gh-pages`，再决定是否移除 legacy 模块/脚本 |
+
+## 9. 2026-12-22 复核：内容质量整理
+
+- 重新引入 `src/quality.py`（确定性、无 AI）：fetch 入库闸门过滤空正文/导航页/
+  存根/预览/占位短文本/链接合集；`--curate` 用 append-only `category=skip`
+  annotation 清理历史垃圾，不改 archive；collect workflow 每轮执行。
+- `python -m src.quality audit` 输出垃圾统计与低产源报告；已据此在 `feeds.toml`
+  对低产源和已禁用/永久失败源设置 `skip = true`（工具本身不自动改清单）。
+- `is_aggregator` 每次成功抓取显式刷新，旧误报会清除；仍不作为隔离依据。
+- `full_text_mode` 保持默认 `off`，但收紧回抓接受条件；详见 ADR-028。

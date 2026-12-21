@@ -407,6 +407,22 @@ class FetchStepTests(unittest.TestCase):
             )
             self.assertEqual(len(load_articles()), 5)
 
+    def test_stale_aggregator_flag_is_cleared_on_ok_fetch(self):
+        feed = _feed()
+        state = {"feeds": {feed["xml_url"]: {"is_aggregator": True}}}
+        results = [{"feed": feed, "status": "ok", "entries": []}]
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            with patch("src.main.load_config", return_value=_fetch_config()), \
+                    patch("src.main.parse_feeds", return_value=[feed]), \
+                    patch("src.main.load_state", return_value=state), \
+                    patch("src.main.save_state"), \
+                    patch("src.main.validate_articles_file", return_value="ok"), \
+                    patch("src.fetcher.fetch_all_feeds", return_value=results):
+                step_fetch()
+
+        self.assertNotIn("is_aggregator", state["feeds"][feed["xml_url"]])
+
     def test_quality_filter_drops_junk_and_counts_rejections(self):
         feed = _feed()
         config = _fetch_config()
