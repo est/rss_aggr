@@ -4,6 +4,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from src.atomic_io import atomic_write_text
 from src.urls import canonical_url, is_safe_http_url
 
 OLD_HEADER = "| Author | Title | Summary | Score |"
@@ -277,9 +278,7 @@ def save_daily_results(
         lines.extend(all_rows)
         lines.append("")
 
-        tmp_path = file_path.with_name(file_path.name + ".tmp")
-        tmp_path.write_text("\n".join(lines), encoding="utf-8")
-        tmp_path.replace(file_path)
+        atomic_write_text(file_path, "\n".join(lines))
         written.append(file_path)
 
     # Always regenerate the index, even when there were no new articles.
@@ -336,9 +335,7 @@ def _update_index(
     lines.append("")
 
     index_path = base / "index.md"
-    tmp_path = index_path.with_name(index_path.name + ".tmp")
-    tmp_path.write_text("\n".join(lines), encoding="utf-8")
-    tmp_path.replace(index_path)
+    atomic_write_text(index_path, "\n".join(lines))
 
 
 def load_seen_links(data_dir: str = "output") -> set[str]:

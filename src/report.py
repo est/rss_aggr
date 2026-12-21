@@ -9,6 +9,7 @@ from src.article_state import (
     load_articles,
     summarize_articles,
 )
+from src.atomic_io import atomic_write_text
 from src.feed_state import FEED_STATE_FILE, load_state, state_summary
 
 
@@ -102,17 +103,10 @@ def build_status(
     state = load_state(feed_state_path)
     articles = load_articles(article_state_path)
     feeds = state_summary(state)
-    state_feeds = state.get("feeds") or {}
-    feeds["disabled_urls"] = [
-        url for url, info in state_feeds.items()
-        if isinstance(info, dict) and info.get("disabled")
-    ]
-    feeds["failing_urls"] = [
-        url for url, info in state_feeds.items()
-        if isinstance(info, dict)
-        and not info.get("disabled")
-        and info.get("consecutive_failures", 0) > 0
-    ]
+    # Public health output must not contain feed URLs (ADR-026); keep only
+    # aggregate counters and warnings here.
+    feeds.pop("disabled_urls", None)
+    feeds.pop("failing_urls", None)
     article_summary = summarize_articles(article_state_path)
     output = _output_stats(data_dir)
     warnings = []
@@ -225,17 +219,9 @@ def _render_status_md(status: dict) -> str:
 
 def write_status(status: dict, root: str = "status.json", data_dir: str = "output") -> None:
     """Write status.json at the repo root and a readable output/status.md."""
-    root_path = Path(root)
-    root_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = root_path.with_name(root_path.name + ".tmp")
-    tmp.write_text(json.dumps(status, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(root_path)
-
+    atomic_write_text(root, json.dumps(status, indent=2, ensure_ascii=False))
     md_path = Path(data_dir) / "status.md"
-    md_path.parent.mkdir(parents=True, exist_ok=True)
-    md_tmp = md_path.with_name(md_path.name + ".tmp")
-    md_tmp.write_text(_render_status_md(status), encoding="utf-8")
-    md_tmp.replace(md_path)
+    atomic_write_text(md_path, _render_status_md(status))
 
 
 def print_summary(status: dict) -> str:
@@ -294,7 +280,6 @@ def check_status(
     now = datetime.now(timezone.utc)
     articles = status.get("articles") or {}
     feeds = status.get("feeds") or {}
-    output = status.get("output") or {}
 
     pending = int(articles.get("pending", 0) or 0)
     failed = int(articles.get("failed", 0) or 0)
@@ -329,8 +314,6 @@ def check_status(
                 f"older than {freshness_hours}h"
             )
 
-    classified = int(articles.get("classified", 0) or 0)
-    if classified > 0 and not output.get("index_exists"):
-        violations.append("classified articles exist but output/index.md is missing")
-
+    # output/ is legacy derived data (and deleted by the collect workflow), so
+    # a missing output/index.md is not a runtime contract violation anymore.
     return violations

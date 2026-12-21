@@ -325,7 +325,9 @@ def _parse_entry_published(entry, now: datetime | None = None) -> str:
     return ""
 
 
-def _update_conditional_state(feed_state: dict | None, resp: requests.Response):
+def _update_conditional_state(
+    feed_state: dict | None, resp: requests.Response, *, keep_missing: bool = False
+):
     if feed_state is None:
         return
     headers = getattr(resp, "headers", None) or {}
@@ -333,11 +335,11 @@ def _update_conditional_state(feed_state: dict | None, resp: requests.Response):
     last_mod = _header_get(headers, "Last-Modified")
     if etag:
         feed_state["etag"] = etag
-    else:
+    elif not keep_missing:
         feed_state.pop("etag", None)
     if last_mod:
         feed_state["last_modified"] = last_mod
-    else:
+    elif not keep_missing:
         feed_state.pop("last_modified", None)
 
 
@@ -400,8 +402,9 @@ def fetch_feed(feed_info: dict, timeout: int | tuple | None = None,
         }
 
     if resp.status_code == 304:
-        # A 304 is still a valid validator refresh; keep the conditional state.
-        _update_conditional_state(feed_state, resp)
+        # A 304 is still a valid validator refresh; keep existing validators
+        # when a CDN/proxy omits ETag/Last-Modified from the 304 response.
+        _update_conditional_state(feed_state, resp, keep_missing=True)
         return {
             "feed": feed_info,
             "status": "not_modified",

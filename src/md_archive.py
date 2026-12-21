@@ -806,10 +806,7 @@ def read_feed_index(path: str | os.PathLike) -> tuple[dict, list[dict]]:
     target = Path(path)
     if not target.exists():
         return {}, []
-    try:
-        raw = target.read_bytes()
-    except OSError:
-        return {}, []
+    raw = target.read_bytes()
     # A line without its trailing newline is an interrupted append.
     raw = _truncate_partial_line(raw)
     try:

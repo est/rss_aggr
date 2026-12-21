@@ -14,6 +14,9 @@ concurrency:
   group: rss-collect
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -28,6 +31,7 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+          cache: pip
 
       - name: Install dependencies
         run: pip install -r requirements.txt -r requirements-dev.txt
@@ -57,6 +61,7 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+          cache: pip
 
       - name: Install dependencies
         run: pip install -r requirements.txt
@@ -647,9 +652,11 @@ jobs:
       # site (day pages, per-feed pages and JSON Feeds); Jekyll is no longer
       # involved and gh-pages is not written by the workflow.
       - name: Render archive site
-        run: >
-          python -m src.render --site _site --archive archive --feeds feeds
-          --base-url "${{ vars.PAGES_BASE_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}"
+        env:
+          PAGES_BASE_URL: ${{ vars.PAGES_BASE_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
+        run: |
+          python -m src.render --site _site --archive archive --feeds feeds \
+            --base-url "$PAGES_BASE_URL"
 
       # Run the contract check before publishing health so health.json
       # reflects the final check/violations. continue-on-error keeps the
@@ -813,6 +820,7 @@ jobs:
           echo "Prepared runtime cache"
 
       - name: Save runtime cache
+        id: cache-save
         if: always() && steps.prepare-runtime-cache.outputs.ok == 'true'
         continue-on-error: true
         uses: actions/cache/save@v6
@@ -830,6 +838,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SNAPSHOT_FORCED: ${{ github.event.inputs.snapshot || 'false' }}
+          CACHE_SAVE_OUTCOME: ${{ steps.cache-save.outcome }}
         run: |
           set -euo pipefail
           validate_json() {
@@ -845,6 +854,10 @@ jobs:
           fi
           if [ ! -f .cache-save-ok ]; then
             echo "::warning::runtime artifacts were not validated for cache; skipping data snapshot"
+            exit 0
+          fi
+          if [ "${CACHE_SAVE_OUTCOME:-}" != "success" ]; then
+            echo "::warning::runtime cache save did not succeed (outcome=${CACHE_SAVE_OUTCOME:-unknown}); skipping data snapshot to avoid cache/data divergence"
             exit 0
           fi
           if [ ! -f feed_state.json ] || [ ! -f article_state.json ]; then
@@ -870,7 +883,20 @@ jobs:
             echo "::warning::no daily Markdown archive; snapshot will contain metadata only"
           fi
 
-          REMOTE="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          # Keep the token out of argv/URLs (which can leak into git errors).
+          ASKPASS="$(mktemp)"
+          cat > "$ASKPASS" <<'ASKPASS'
+          #!/bin/sh
+          case "$1" in
+            *Username*) printf '%s\n' "x-access-token" ;;
+            *) printf '%s\n' "${GITHUB_TOKEN}" ;;
+          esac
+          ASKPASS
+          chmod +x "$ASKPASS"
+          export GIT_ASKPASS="$ASKPASS"
+          export GIT_TERMINAL_PROMPT=0
+          trap 'rm -rf .data-push "$ASKPASS"' EXIT
+          REMOTE="https://github.com/${GITHUB_REPOSITORY}.git"
           rm -rf .data-push
 
           data_existed=false
@@ -1103,4 +1129,4 @@ jobs:
             git -C .data-push push origin data
           fi
           echo "Pushed data snapshot $(date -u +%Y-%m-%d)"
-          rm -rf .data-push
+          rm -rf .data-push "$ASKPASS"

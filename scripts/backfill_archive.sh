@@ -18,8 +18,8 @@
 # Environment:
 #   OUT    output metadata file (default: article_state.json)
 #
-# The default archive root is ./archive. If you pass --root, validate that
-# archive manually with: python -m src.md_archive --validate ROOT/archive
+# The archive validated is ROOT/archive (ROOT defaults to ".", and is taken
+# from --root/--root= when supplied).
 
 set -euo pipefail
 
@@ -57,8 +57,21 @@ fi
 
 OUT="${OUT:-article_state.json}"
 
+ROOT="."
+PREV=""
+for ARG in "$@"; do
+  case "$ARG" in
+    --root=*) ROOT="${ARG#--root=}" ;;
+    *)
+      if [ "$PREV" = "--root" ]; then
+        ROOT="$ARG"
+      fi
+      ;;
+  esac
+  PREV="$ARG"
+done
+
 python -m src.backfill --articles "$ARTICLES" --out "$OUT" "$@"
 
-# Validate the default archive location. A custom --root archive must be
-# checked separately (see the note above).
-python -m src.md_archive --validate archive
+# Validate the archive that backfill actually wrote to.
+python -m src.md_archive --validate "$ROOT/archive"

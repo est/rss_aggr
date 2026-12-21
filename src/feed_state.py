@@ -5,6 +5,7 @@ counters, backoff/disable bookkeeping). It is distinct from any other runtime
 state (e.g. fetch/classify timestamps), which live in their own files.
 """
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -15,6 +16,8 @@ try:
     import tomllib
 except ModuleNotFoundError:  # Python < 3.11
     import tomli as tomllib
+
+from src.atomic_io import atomic_write_text
 
 FEED_STATE_FILE = "feed_state.json"
 LEGACY_FEED_STATE_FILE = "state.json"
@@ -159,11 +162,10 @@ def save_state(state: dict, path: str = FEED_STATE_FILE):
 
     All existing top-level keys are preserved; ``v`` is added/updated.
     """
-    p = Path(path)
     data = {"v": STATE_VERSION, **state}
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.rename(p)
+    atomic_write_text(
+        path, json.dumps(data, indent=2, ensure_ascii=False)
+    )
 
 
 def prune_feeds(state: dict, known_urls: set[str]) -> int:
@@ -333,23 +335,43 @@ def record_quality_rejections(
     rejected: int,
     kept: int = 0,
     *,
+    rejected_keys: list[str] | set[str] | None = None,
     max_rejected: int = 5,
     disable_days: int = 3650,
 ) -> bool:
     """Disable a feed whose newly fetched entries are all quality-filtered.
 
-    A feed that mixes rejected and kept entries resets the streak. Feeds that
-    keep producing only junk are quarantined for a long time with a clear
-    reason; ``src.feed_state --forget URL`` or a manual reset re-enables them.
+    A feed that mixes rejected and kept entries resets the streak. When
+    ``rejected_keys`` is provided, keys already rejected in earlier runs are
+    ignored so a persistent junk entry cannot disable a feed by itself. Feeds
+    that keep producing only new junk are quarantined for a long time.
     """
     feed = state.get("feeds", {}).get(url)
     if kept > 0:
-        if isinstance(feed, dict) and feed.get("quality_rejected_streak"):
-            feed["quality_rejected_streak"] = 0
+        if isinstance(feed, dict):
+            if feed.get("quality_rejected_streak"):
+                feed["quality_rejected_streak"] = 0
+            if feed.get("quality_rejected_keys"):
+                feed["quality_rejected_keys"] = []
         return False
     if rejected <= 0:
         return False
+
     feed = _get_feed(state, url)
+    if rejected_keys is not None:
+        previous = [str(item) for item in (feed.get("quality_rejected_keys") or [])]
+        seen = set(previous)
+        hashes = [
+            hashlib.sha256(str(key).encode("utf-8")).hexdigest()[:16]
+            for key in rejected_keys
+        ]
+        new_hashes = [item for item in hashes if item not in seen]
+        if not new_hashes:
+            return False
+        # Keep the state bounded while remembering recently rejected entries.
+        feed["quality_rejected_keys"] = (previous + new_hashes)[-200:]
+        rejected = len(new_hashes)
+
     streak = int(feed.get("quality_rejected_streak") or 0) + rejected
     feed["quality_rejected_streak"] = streak
     if max_rejected > 0 and streak >= max_rejected:
@@ -361,6 +383,7 @@ def record_quality_rejections(
         )
         feed["error_kind"] = "low_quality"
         feed["quality_rejected_streak"] = 0
+        feed["quality_rejected_keys"] = []
         return True
     return False
 

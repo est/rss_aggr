@@ -46,6 +46,16 @@ from src.urls import canonical_url
 
 MARKDOWN_EXTENSIONS = ("fenced_code", "tables", "sane_lists")
 JSON_FEED_VERSION = "https://jsonfeed.org/version/1.1"
+_HTML_CLEANER = bleach.Cleaner(
+    tags=ALLOWED_TAGS,
+    attributes=ALLOWED_ATTRIBUTES,
+    protocols=ALLOWED_PROTOCOLS,
+    strip=True,
+    strip_comments=True,
+)
+_MARKDOWN_CONVERTER = markdown.Markdown(
+    extensions=list(MARKDOWN_EXTENSIONS), output_format="html"
+)
 
 _DAY_FILE_RE = re.compile(r"(\d{4})/(\d{2})/(\d{2})\.md")
 _DAY_IN_PATH_RE = re.compile(r"(?:^|/)(\d{4})/(\d{2})/(\d{2})\.md$")
@@ -839,18 +849,9 @@ def _render_markdown(body: str) -> str:
     """Convert archived Markdown to sanitized HTML."""
     if not body or not body.strip():
         return ""
-    converter = markdown.Markdown(
-        extensions=list(MARKDOWN_EXTENSIONS), output_format="html"
-    )
-    rendered = converter.convert(body)
-    return bleach.clean(
-        rendered,
-        tags=ALLOWED_TAGS,
-        attributes=ALLOWED_ATTRIBUTES,
-        protocols=ALLOWED_PROTOCOLS,
-        strip=True,
-        strip_comments=True,
-    ).strip()
+    _MARKDOWN_CONVERTER.reset()
+    rendered = _MARKDOWN_CONVERTER.convert(body)
+    return _HTML_CLEANER.clean(rendered).strip()
 
 
 def _document(title: str, body: str) -> str:

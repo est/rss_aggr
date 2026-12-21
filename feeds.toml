@@ -212,6 +212,7 @@ site = "https://blog.forecho.com"
 [[category.feed]]
 title = "Jack Liu博客"
 url = "https://www.jack-liu.com/rss.php"
+skip = true
 site = "https://www.jack-liu.com"
 
 [[category.feed]]

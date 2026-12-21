@@ -17,6 +17,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from src.atomic_io import atomic_write_text
 from src.urls import canonical_url
 
 # New processing-state file. ``ARTICLES_FILE`` stays as a compatibility alias
@@ -276,13 +277,11 @@ def save_articles(articles: list[dict], path: str = ARTICLE_STATE_FILE) -> None:
     that forgot to call :func:`clear_content` cannot leak article bodies.
     Unknown fields (for example a future ``indexed`` flag) are preserved.
     """
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
     clean = [metadata_only(article) for article in articles if isinstance(article, dict)]
     payload = {"v": ARTICLE_STATE_VERSION, "articles": clean}
-    tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(p)
+    atomic_write_text(
+        path, json.dumps(payload, ensure_ascii=False, indent=2)
+    )
 
 
 def append_to_articles(new_articles: list[dict], path: str = ARTICLE_STATE_FILE) -> int:

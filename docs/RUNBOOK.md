@@ -65,12 +65,12 @@ pytest -q
 补充：
 
 - 同一 `rss-collect` 组的运行会排队，不会取消正在运行的采集。
-- `limits.max_feeds = 2000`（按当前活跃源约 1890、12 小时间隔，需要 >= `1890 × 24 / 12 = 3780` 次/天；4 次调度 × 2000 = 8000 次/天上限）；`fetch_deadline_seconds = 1800` 防止慢源把 fetch 拖过 60 分钟 job 上限。
+- `limits.max_feeds = 2000`（当前 `feeds.toml` 活跃源约 1520，12 小时间隔；4 次调度 × 2000 = 8000 次/天，足够覆盖到期源和重试）；`fetch_deadline_seconds = 1800` 防止慢源把 fetch 拖过 60 分钟 job 上限。
 - `[fetch] full_text_mode = "off"`（默认）：不抓原文。设为 `"short"` 时，feed 摘要过短会尝试回抓原文；仅接受 ≥300 字、比原文多 ≥150 字且 ≥1.5 倍的结果（跳过工具/导航 URL），失败只保留原摘要，不会让 fetch 失败。
 - `[filter] skip_no_full_text = true`：新文章连续 `no_full_text_after` 篇正文短于 `min_full_text_chars` 后自动停用该 feed，`disabled_reason` 为 `rss does not provide full text`；用 `python -m src.feed_state --forget URL` 可恢复。
 - fetch/classify 可以安全重跑：`archive/`、`feeds/` 和 `article_state.json` 按归档坐标/链接/guid 去重；`output/` 只是派生摘要，不再作为去重依据。
 - 分类先追加 annotation，再写 `output/`，最后才标记 `classified`。annotation 写入失败的行保持 `pending`（带 `annotation_error`）并在下一轮重试；不会提交 `classified` 状态，也不会为它写 `output/` 行。
-- `--check` 在 Pages 部署之后运行：不回滚已发布内容，但会让 job 失败。
+- `--check`（Verify runtime contract）在发布 `health.json`、上传 artifact 和部署 Pages 之前运行，结果写入 `health.json`；部署后的 `Fail on runtime contract violation` 再让 job 标红，不回滚已发布内容。
 - 恢复失败时 `.restore-data-ok` 不存在，快照步骤会 warning 并跳过，**这是保护行为，不要绕过**。
 - `data` 使用普通 push；如果被拒绝，工作流先 `fetch --unshallow`（clone 是 depth=1），再 `pull --rebase` 重试一次。由于快照会重写 `feed_state.json` / `article_state.json`，并发提交通常会在 rebase 时冲突，此时重试会失败并保持远端不变，需要人工解决或等待下一次快照。不要 force-push。
 
@@ -121,7 +121,7 @@ git push origin data
 
 ```bash
 gh cache list --limit 100
-gh cache delete --all   # 或按 key 删除 rss-runtime-* 的最新几条
+gh cache delete <cache-id>   # 只删除 rss-runtime-* 相关的旧 cache
 ```
 
 也可以等 cache 自然过期/被驱逐，但期间 CI 仍使用旧状态。删除 cache 后恢复 workflow 并手动触发一次 `collect`：
@@ -181,7 +181,8 @@ for name in ("feed_state.json", "article_state.json"):
     print(name, "ok")
 PY
 
-git push origin data
+# 确认 workflow 已暂停；恢复旧 commit 需要覆盖远端，单独使用 lease 保护
+git push --force-with-lease origin data
 ```
 
 `data` 是每日快照，历史 commit 通常就是前一两天可用的完整状态。选择 commit 前确认 `article_state.json` 没有正文：
@@ -525,7 +526,7 @@ cache 是热数据，随时可能被 GitHub 驱逐，这是设计内的：
 - **内容**：`feed_state.json`、`article_state.json`、`archive/`、`feeds/`；不含 `status.json` 和 `output/`。`status.json` 是派生报告，恢复时不会从 cache 读取；
 - **驱逐**：下一轮自动从 `data` 恢复 `archive/`、`feeds/`、`feed_state.json`、`article_state.json`；`status.json` 不缓存，由本轮 `--report`/`--check` 重新生成；正文不再依赖重新抓取。设置 `RSS_FORCE_FETCH=1` 刷新 14 天窗口，并清除旧 ETag/Last-Modified（下次为无条件请求）；
 - **损坏**：恢复步骤检测到非法 JSON 后 warning 并回退 `data`，不会把损坏内容写回；
-- **保存失败**：只影响下一次冷启动成本。日志中 `Prepare runtime cache` 的 `ok=false` 或 `Save runtime cache` 失败都不应手工补 cache；
+- **保存失败**：`Prepare runtime cache` 失败（`ok=false`）或 `Save runtime cache` 失败时，workflow 会跳过 `data` 快照，避免 cache 落后于 data 导致 append-only 校验持续失败；不应手工补 cache，下一轮会重新抓取窗口内容；
 - **key**：`rss-runtime-${run_id}-${run_attempt}`，通过 `rss-runtime-` 前缀恢复最近一份。包含 `run_attempt` 后，重跑不会精确命中失败尝试的 cache；日常运行是前缀命中，`cache-hit` 通常为 `false`，以恢复后的文件校验为准；
 - **配额**：每轮一个 cache，GitHub 按约 10GB/LRU 管理。频繁冷启动通常是旧 cache 被驱逐；可用 `gh cache list` 查看，并只删除旧的 `rss-runtime-*`，不要无差别删除其他 workflow 的 cache。
 
@@ -533,8 +534,7 @@ cache 是热数据，随时可能被 GitHub 驱逐，这是设计内的：
 
 ```bash
 gh cache list --limit 100
-gh cache delete --all
-gh cache delete <cache-id>
+gh cache delete <cache-id>   # 只删除旧的 rss-runtime-* cache
 ```
 
 不要尝试把 cache 下载后手工合并进 `data`；需要长期保留的内容必须走 `data` 快照。

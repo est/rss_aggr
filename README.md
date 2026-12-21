@@ -104,11 +104,14 @@ status.json     派生报告（可删，不进 data/cache）
 ```toml
 [ai]
 enabled = false           # 默认关闭；关闭时 --classify 为 no-op
-provider = "openai"       # 仅 enabled = true 时生效
-model = "gpt-4o-mini"
+provider = "custom"       # 仅 enabled = true 时生效
+model = "mimo-v2.5-free"
+base_url = "https://opencode.ai/zen/v1"
 
 [fetch]
+timeout_seconds = 15
 keep_days = 14
+max_workers = 10
 # 短正文回抓原文：off | short（只处理正文小于阈值的条目）| always
 full_text_mode = "off"
 full_text_min_chars = 500
@@ -130,7 +133,7 @@ skip_link_roundups = true
 quality_reject_after = 5
 
 [limits]
-max_feeds = 2000          # 每轮最多抓多少个源（应 >= 活跃源数 × 24 / fetch_interval_hours）
+max_feeds = 2000          # 每轮最多尝试多少个源（需覆盖到期的活跃源）
 max_articles = 200        # 每轮最多分类多少篇
 max_entries_per_feed = 50 # 单个源每轮最多取多少篇
 max_backlog = 5000        # pending+failed 超过这个数 --check 失败（AI 关闭时只计 failed）
@@ -323,7 +326,8 @@ python -m src.domain_audit --offline
 2. **历史清理（`--curate`）**：对已有归档运行同样的规则，给命中文章追加一条
    `category=skip` 的 feed annotation（append-only、保留原文、可逆），
    render 会自动从每日页、JSON Feed 和 Range 用的 Markdown 中隐藏它们。
-   命令幂等；workflow 每轮在 classify 后运行 `--curate`。
+   命令幂等；workflow 每轮在 classify 后运行 `--curate`。如果之后追加了更新的
+   非 skip annotation（人工/AI 覆盖），curate 不会再把它隐藏回去。
 3. **源级审计（`src.quality audit`）**：列出低产源（≥5 篇且 ≥90% 正文
    <500 字）供人工确认是否在 `feeds.toml` 设 `skip = true`；不会自动改
    `feeds.toml`。`is_aggregator` 旧状态里可能残留历史误报，每次成功抓取会

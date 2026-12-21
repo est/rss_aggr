@@ -51,7 +51,7 @@ quality_reject_after = 5
 # Limits: control per-run scope (0 = no limit)
 # max_workers and max_articles are wired into fetch/classify.
 [limits]
-max_feeds = 2000         # max feeds to fetch per run (keep >= active feeds * 24 / fetch_interval_hours)
+max_feeds = 2000         # max feeds attempted per run (must cover due feeds; ~1520 active at 12h interval)
 max_articles = 200       # max articles to classify per run
 max_workers = 10         # parallel fetch workers
 max_entries_per_feed = 50  # cap entries returned per feed (0 = unlimited)
@@ -61,8 +61,8 @@ fetch_deadline_seconds = 1800  # stop scheduling fetches after this budget (prot
 fetch_interval_hours = 12  # skip feeds fetched within this window
 disable_after_failures = 3 # quarantine permanent/parse errors after N consecutive failures
 
-# Storage layout is fixed by src/paths.py and the deploy workflow:
-#   archive/  feeds/  output/  feed_state.json  article_state.json
+# Runtime layout is fixed by src/paths.py:
+#   archive/  feeds/  feed_state.json  article_state.json  (+ legacy output/)
 # Do not add path overrides here; CI validates the fixed layout.
 
 # Classification categories (passed to AI)

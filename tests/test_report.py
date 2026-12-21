@@ -60,6 +60,9 @@ class BuildStatusTests(unittest.TestCase):
             self.assertTrue(status["last_fetch"])
             self.assertTrue(status["last_classify"])
             self.assertEqual(status["warnings"], [])
+            # Public health output must not leak feed URL lists (ADR-026).
+            self.assertNotIn("disabled_urls", status["feeds"])
+            self.assertNotIn("failing_urls", status["feeds"])
 
     def test_disabled_ratio_is_a_warning_not_a_violation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -241,7 +244,7 @@ class CheckStatusTests(unittest.TestCase):
         self.assertIn("last fetch", joined)
         self.assertIn("last classify", joined)
 
-    def test_reports_missing_index_when_classified_articles_exist(self):
+    def test_missing_legacy_output_index_is_not_a_violation(self):
         status = {
             "feeds": {"total": 1},
             "articles": {"pending": 0, "classified": 3},
@@ -249,9 +252,7 @@ class CheckStatusTests(unittest.TestCase):
             "last_fetch": _iso(0),
             "last_classify": _iso(0),
         }
-        violations = check_status(status)
-        self.assertEqual(len(violations), 1)
-        self.assertIn("index.md", violations[0])
+        self.assertEqual(check_status(status), [])
 
     def test_healthy_status_has_no_violations(self):
         status = {

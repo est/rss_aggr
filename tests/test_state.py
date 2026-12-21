@@ -583,6 +583,36 @@ class QualityRejectionTests(unittest.TestCase):
         )
         self.assertEqual(state, {"feeds": {}})
 
+    def test_same_rejected_entry_is_only_counted_once(self):
+        state = _empty_state()
+        url = "https://repeat.example/feed"
+        keys = ["guid:same-junk"]
+        self.assertFalse(
+            record_quality_rejections(
+                state, url, 1, kept=0, rejected_keys=keys, max_rejected=2
+            )
+        )
+        self.assertEqual(state["feeds"][url]["quality_rejected_streak"], 1)
+        # Re-seeing the exact same entry must not advance the streak.
+        for _ in range(3):
+            self.assertFalse(
+                record_quality_rejections(
+                    state, url, 1, kept=0, rejected_keys=keys, max_rejected=2
+                )
+            )
+        self.assertEqual(state["feeds"][url]["quality_rejected_streak"], 1)
+        self.assertTrue(
+            record_quality_rejections(
+                state,
+                url,
+                1,
+                kept=0,
+                rejected_keys=["guid:new-junk"],
+                max_rejected=2,
+            )
+        )
+        self.assertTrue(state["feeds"][url]["disabled"])
+
 
 if __name__ == "__main__":
     unittest.main()

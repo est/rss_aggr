@@ -61,6 +61,14 @@ ALLOWED_ATTRIBUTES = {
 # and file: URLs because bleach validates the protocol of every URL attribute.
 ALLOWED_PROTOCOLS = ["http", "https", "mailto"]
 
+_BLEACH_CLEANER = bleach.Cleaner(
+    tags=ALLOWED_TAGS,
+    attributes=ALLOWED_ATTRIBUTES,
+    protocols=ALLOWED_PROTOCOLS,
+    strip=True,
+    strip_comments=True,
+)
+
 # Elements whose complete contents are never article text.
 _DROP_BLOCKS = (
     "script",
@@ -447,14 +455,7 @@ def sanitize_html(html: str, base_url: str = "") -> str:
         return ""
 
     try:
-        cleaned = bleach.clean(
-            _pre_clean(raw),
-            tags=ALLOWED_TAGS,
-            attributes=ALLOWED_ATTRIBUTES,
-            protocols=ALLOWED_PROTOCOLS,
-            strip=True,
-            strip_comments=True,
-        )
+        cleaned = _BLEACH_CLEANER.clean(_pre_clean(raw))
 
         converter = html2text.HTML2Text()
         converter.body_width = 0

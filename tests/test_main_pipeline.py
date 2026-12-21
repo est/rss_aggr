@@ -21,7 +21,7 @@ from src.main import _storage_paths, step_check, step_classify, step_fetch, step
 def _fetch_config():
     return {
         "fetch": {"timeout_seconds": 5, "keep_days": 7, "user_agent": "test"},
-        "filter": {"skip_titles": []},
+        "filter": {"skip_titles": [], "quality_filter": False},
         "limits": {
             "max_feeds": 10,
             "max_workers": 3,
@@ -39,7 +39,13 @@ def _fetch_config():
 
 def _classify_config(archive_dir="archive", feeds_dir="feeds"):
     return {
-        "ai": {"provider": "custom", "model": "m", "base_url": "", "api_key_env": ""},
+        "ai": {
+            "enabled": True,
+            "provider": "custom",
+            "model": "m",
+            "base_url": "",
+            "api_key_env": "",
+        },
         "filter": {"skip_prompt": "global rule"},
         "limits": {"max_articles": 0},
         "fetch": {"keep_days": 3650},
@@ -283,6 +289,50 @@ class FetchStepTests(unittest.TestCase):
                     ):
                 with self.assertRaisesRegex(RuntimeError, "disk full"):
                     step_fetch()
+
+    def test_later_feed_failure_keeps_earlier_feed_persisted(self):
+        feed_a = _feed("a.com", "A")
+        feed_b = _feed("b.com", "B")
+        results = [
+            {
+                "feed": feed_a,
+                "status": "ok",
+                "entries": [_entry(link="https://a.com/post/1", guid="a1")],
+            },
+            {
+                "feed": feed_b,
+                "status": "ok",
+                "entries": [_entry(link="https://b.com/post/1", guid="b1")],
+            },
+        ]
+        real_append = md_archive.append_articles
+        calls = {"n": 0}
+
+        def flaky_append(root, items):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("disk full")
+            return real_append(root, items)
+
+        state = {"feeds": {}}
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            with patch("src.main.load_config", return_value=_fetch_config()), \
+                    patch("src.main.parse_feeds", return_value=[feed_a, feed_b]), \
+                    patch("src.main.load_state", return_value=state), \
+                    patch("src.main.save_state"), \
+                    patch("src.main.validate_articles_file", return_value="ok"), \
+                    patch("src.fetcher.fetch_all_feeds", return_value=results), \
+                    patch("src.main.md_archive.append_articles", side_effect=flaky_append):
+                with self.assertRaisesRegex(RuntimeError, "disk full"):
+                    step_fetch()
+            rows = load_articles()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["link"], "https://a.com/post/1")
+            self.assertTrue(rows[0]["indexed"])
+            a_id = md_archive.feed_id(
+                feed_a["xml_url"], feed_a["html_url"], feed_a["title"]
+            )
+            self.assertTrue((Path("feeds") / f"{a_id}.jsonl").is_file())
 
     def test_feed_index_append_failure_fails_the_step(self):
         feed = _feed()

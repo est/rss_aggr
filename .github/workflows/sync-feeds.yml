@@ -9,23 +9,26 @@ concurrency:
   group: rss-sync-feeds
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
-  sync:
+  test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write
+      contents: read
     steps:
       - name: Checkout main
         uses: actions/checkout@v7
         with:
           ref: main
-          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+          cache: pip
 
       - name: Install dependencies
         run: pip install -r requirements.txt -r requirements-dev.txt
@@ -35,6 +38,27 @@ jobs:
 
       - name: Test
         run: pytest -q
+
+  sync:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
 
       - name: Sync feeds
         run: python -m src.main --sync
@@ -72,6 +96,7 @@ jobs:
             echo "No feed changes"
             exit 0
           fi
+          git diff --cached --check
           git commit -m "chore: sync feeds $(date -u +%Y-%m-%d)"
           git pull --rebase origin main
           git push origin main

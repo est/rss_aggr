@@ -6,11 +6,6 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
-
 from src import md_archive
 from src.aggregator import is_aggregator
 from src.article_state import (
@@ -26,6 +21,7 @@ from src.article_state import (
     validate_articles_file,
 )
 from src.classifier import classify_articles, is_skip_category
+from src.config import load_config
 from src.feed_state import (
     collect_feed_urls,
     get_due_feeds,
@@ -188,8 +184,10 @@ def _load_feed_index_keys(feeds_dir: str, feed_meta: dict) -> tuple[dict, set[st
     try:
         _header, records = md_archive.read_feed_index(path)
     except (OSError, ValueError) as exc:
-        print(f"[{ts()}] WARNING: cannot read feed index {path}: {exc}", flush=True)
-        records = []
+        raise RuntimeError(
+            f"cannot read feed index {path}: {exc}; repair it before fetching "
+            "to avoid duplicate archive writes"
+        ) from exc
     for record in records:
         if record.get("kind", "article") == "article":
             keys.update(article_keys(record))
@@ -204,8 +202,8 @@ def _load_all_feed_index_keys(feeds_dir: str) -> tuple[set[str], dict[str, set[s
     (RSS/Atom GUIDs are not globally unique), so they are returned per feed.
 
     Returns ``(global_link_keys, keys_by_feed_url)`` where the latter contains
-    both link and guid keys for each feed. Unreadable indexes only warn: a
-    broken index must not abort the fetch.
+    both link and guid keys for each feed. An unreadable index is fatal: treating
+    it as empty could archive duplicates before the index append fails.
     """
     link_keys: set[str] = set()
     by_feed: dict[str, set[str]] = {}
@@ -216,8 +214,10 @@ def _load_all_feed_index_keys(feeds_dir: str) -> tuple[set[str], dict[str, set[s
         try:
             header, records = md_archive.read_feed_index(path)
         except (OSError, ValueError) as exc:
-            print(f"[{ts()}] WARNING: cannot read feed index {path}: {exc}", flush=True)
-            continue
+            raise RuntimeError(
+                f"cannot read feed index {path}: {exc}; repair it before fetching "
+                "to avoid duplicate archive writes"
+            ) from exc
         feed_url = (header or {}).get("feed_url") or ""
         feed_keys = by_feed.setdefault(feed_url, set())
         for record in records:
@@ -384,11 +384,6 @@ def _combine_skip_prompts(global_prompt: str, site_prompt: str) -> str:
     return site_prompt or global_prompt
 
 
-def load_config(path: str = "config.toml") -> dict:
-    with open(path, "rb") as f:
-        return tomllib.load(f)
-
-
 def _storage_paths(config: dict) -> tuple[str, str, str]:
     """Return the fixed layout and reject unsupported path overrides.
 
@@ -442,21 +437,21 @@ def step_fetch():
     limits = config.get("limits", {})
     data_dir, archive_dir, feeds_dir = _storage_paths(config)
     user_agent = fetch_cfg.get("user_agent", "rss_aggr/1.0")
-    keep_days = fetch_cfg.get("keep_days", 7)
-    max_feeds = limits.get("max_feeds", 0)
-    fetch_interval = limits.get("fetch_interval_hours", 24)
+    keep_days = fetch_cfg.get("keep_days", 14)
+    max_feeds = limits.get("max_feeds", 2000)
+    fetch_interval = limits.get("fetch_interval_hours", 12)
     if os.environ.get("RSS_FORCE_FETCH") == "1":
         # Cache miss: data-branch article_state.json has no raw bodies, so ignore
         # the normal interval and rebuild the 14-day window immediately.
         fetch_interval = 0
     max_failures = limits.get("disable_after_failures", 3)
     max_workers = limits.get("max_workers", fetch_cfg.get("max_workers", 10))
-    max_entries = limits.get("max_entries_per_feed", 0)
+    max_entries = limits.get("max_entries_per_feed", 50)
     skip_titles = filter_cfg.get("skip_titles", [])
     skip_no_full_text = bool(filter_cfg.get("skip_no_full_text", True))
     min_full_text_chars = int(filter_cfg.get("min_full_text_chars", 500))
     no_full_text_after = int(filter_cfg.get("no_full_text_after", 5))
-    quality_filter = bool(filter_cfg.get("quality_filter", False))
+    quality_filter = bool(filter_cfg.get("quality_filter", True))
     skip_link_roundups = bool(filter_cfg.get("skip_link_roundups", True))
     quality_reject_after = int(filter_cfg.get("quality_reject_after", 5))
     full_text_mode = fetch_cfg.get("full_text_mode", "off")
@@ -581,9 +576,9 @@ def step_fetch():
     run_link_keys: set[str] = set(existing_link_keys)
     run_guid_keys: dict[str, set[str]] = {}
     index_cache: dict[str, tuple[dict, set[str]]] = {}
-    metadata_entries: list[dict] = []
-    feed_records_by_feed: dict[str, tuple[dict, list[dict]]] = {}
     archived_count = 0
+    added_count = 0
+    refreshed_count = 0
     quality_reasons: Counter = Counter()
     quality_rejected_count = 0
 
@@ -599,6 +594,7 @@ def step_fetch():
         items: list[tuple[dict, str]] = []
         queued: list[dict] = []
         feed_quality_rejected = 0
+        feed_rejected_keys: list[str] = []
         for entry in r.get("entries") or []:
             link = (entry.get("link") or "").strip()
             if link:
@@ -666,10 +662,6 @@ def step_fetch():
                 body = sanitize_markdown(extracted).strip()
                 if body:
                     body = body.rstrip() + "\n"
-            if not body.strip():
-                # Empty bodies are not useful content and would render as
-                # blank cards / distort short-content feed heuristics.
-                continue
             if quality_filter:
                 reason = assess_article(
                     entry.get("title") or "",
@@ -679,9 +671,16 @@ def step_fetch():
                 )
                 if reason:
                     feed_quality_rejected += 1
+                    feed_rejected_keys.extend(keys)
                     quality_rejected_count += 1
                     quality_reasons[reason] += 1
                     continue
+            elif not body.strip():
+                # Empty bodies are not useful content and would render as
+                # blank cards / distort short-content feed heuristics.
+                continue
+            if not body.strip():
+                continue
             meta = _archive_article_meta(entry, feed_meta, fetched_at)
             items.append((meta, body))
             queued.append(entry)
@@ -701,6 +700,7 @@ def step_fetch():
                 feed_url,
                 feed_quality_rejected,
                 kept=len(items),
+                rejected_keys=feed_rejected_keys,
                 max_rejected=quality_reject_after,
             ):
                 print(
@@ -742,42 +742,25 @@ def step_fetch():
                     flush=True,
                 )
 
-        for entry, record in zip(queued, records):
-            metadata_entries.append(
-                _article_metadata_record(entry, feed_meta, record)
-            )
-            group_key = feed_meta["feed_id"]
-            if group_key not in feed_records_by_feed:
-                feed_records_by_feed[group_key] = (feed_meta, [])
-            feed_records_by_feed[group_key][1].append(record)
-            archived_count += 1
-
-    if quality_rejected_count:
-        detail = ", ".join(
-            f"{reason}={count}" for reason, count in sorted(quality_reasons.items())
-        )
-        print(
-            f"[{ts()}] Filtered {quality_rejected_count} low-quality "
-            f"entry(ies): {detail}",
-            flush=True,
-        )
-
-    if metadata_entries:
-        # Persist metadata before the derived feed indexes. If index appends
-        # fail afterwards, the article is still pending/classifiable and the
-        # index can be rebuilt from the archive; the reverse order could leave
-        # indexed records that no future fetch can attach to metadata.
+        # Persist this feed's metadata/index immediately after its archive
+        # append so a later feed's failure cannot orphan already-archived
+        # bodies and cause duplicate archive writes on the next run.
+        metadata_entries = [
+            _article_metadata_record(entry, feed_meta, record)
+            for entry, record in zip(queued, records)
+        ]
         added, refreshed = store_fetched_entries(metadata_entries)
-        for feed_meta, records in feed_records_by_feed.values():
-            try:
-                md_archive.append_feed_records(feeds_dir, feed_meta, records)
-            except Exception as exc:  # noqa: BLE001 - fail the step
-                raise RuntimeError(
-                    f"failed to append feed index record for {feed_meta['feed_id']}: {exc}"
-                ) from exc
+        added_count += added
+        refreshed_count += refreshed
+        try:
+            md_archive.append_feed_records(feeds_dir, feed_meta, records)
+        except Exception as exc:  # noqa: BLE001 - fail the step
+            raise RuntimeError(
+                f"failed to append feed index record for {feed_meta['feed_id']}: {exc}"
+            ) from exc
 
-        # Mark rows indexed only after every feed-index append succeeded. If an
-        # append failed above, the persisted ``indexed=false`` rows are repaired
+        # Mark rows indexed only after this feed-index append succeeded. If the
+        # append failed above, persisted ``indexed=false`` rows are repaired
         # from the archive on the next fetch.
         articles = load_articles()
         by_link, by_guid = _index_existing_articles(articles)
@@ -804,9 +787,22 @@ def step_fetch():
             if row is not None:
                 row["indexed"] = True
         save_articles(articles)
+        archived_count += len(records)
+
+    if quality_rejected_count:
+        detail = ", ".join(
+            f"{reason}={count}" for reason, count in sorted(quality_reasons.items())
+        )
+        print(
+            f"[{ts()}] Filtered {quality_rejected_count} low-quality "
+            f"entry(ies): {detail}",
+            flush=True,
+        )
+
+    if archived_count:
         print(
             f"[{ts()}] Archived {archived_count} article(s); "
-            f"merged fetch: {added} new, {refreshed} archive refs refreshed",
+            f"merged fetch: {added_count} new, {refreshed_count} archive refs refreshed",
             flush=True,
         )
     elif cache_missing:
@@ -823,7 +819,7 @@ def step_classify():
     """Classify cached articles, write classified results to output (immutable)."""
     config = load_config()
     ai_cfg = config.get("ai", {})
-    ai_enabled = ai_cfg.get("enabled", True)
+    ai_enabled = ai_cfg.get("enabled", False)
     filter_cfg = config.get("filter", {})
     limits = config.get("limits", {})
     categories = [c["name"] for c in config.get("category", [])]
@@ -953,9 +949,10 @@ def step_classify():
             state = load_state()
             state["last_classify"] = _now_iso()
             save_state(state)
+        runtime_state = load_state()
         _update_index(
             data_dir,
-            last_fetched=_now_iso(),
+            last_fetched=runtime_state.get("last_fetch") or "",
             last_classified=_last_classified_at(cached),
         )
         return
@@ -1134,7 +1131,8 @@ def step_curate():
         f"[{ts()}] Curated archive: scanned {summary['scanned']}, "
         f"flagged {summary['flagged']}, new skip annotations "
         f"{summary['annotations_written']}, already skipped "
-        f"{summary['already_skipped']}, read errors {summary['read_errors']}",
+        f"{summary['already_skipped']}, overridden "
+        f"{summary.get('overridden', 0)}, read errors {summary['read_errors']}",
         flush=True,
     )
 
@@ -1161,7 +1159,7 @@ def step_report():
         raise RuntimeError(
             "article_state.json is corrupt; restore it from the data branch before reporting"
         )
-    ai_enabled = config.get("ai", {}).get("enabled", True)
+    ai_enabled = config.get("ai", {}).get("enabled", False)
     status = build_status(data_dir=data_dir, ai_enabled=ai_enabled)
     write_status(status, root="status.json", data_dir=data_dir)
     summary = print_summary(status)
@@ -1194,7 +1192,7 @@ def step_check():
 
     config = load_config()
     limits = config.get("limits", {})
-    ai_enabled = config.get("ai", {}).get("enabled", True)
+    ai_enabled = config.get("ai", {}).get("enabled", False)
     data_dir, archive_dir, feeds_dir = _storage_paths(config)
 
     if validate_articles_file() == "corrupt":
@@ -1207,7 +1205,7 @@ def step_check():
     status = build_status(data_dir=data_dir, ai_enabled=ai_enabled)
     violations = check_status(
         status,
-        max_backlog=limits.get("max_backlog", 2000),
+        max_backlog=limits.get("max_backlog", 5000),
         freshness_hours=limits.get("freshness_hours", 24),
         ai_enabled=ai_enabled,
     )

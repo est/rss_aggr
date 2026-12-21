@@ -223,6 +223,65 @@ class CurateArchiveTests(unittest.TestCase):
                 len(md_archive.validate_feed_index(feeds_dir / "feed-1.jsonl")), 0
             )
 
+    def test_curate_respects_later_non_skip_annotation_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_root, feeds_dir = self._seed(tmp)
+            first = curate_archive(
+                archive_root, feeds_dir, apply=True, now="2026-12-22T00:00:00Z"
+            )
+            self.assertEqual(first["annotations_written"], 2)
+
+            # Simulate a manual/AI override of one curated article.
+            md_archive.append_feed_annotation(
+                feeds_dir,
+                _feed_meta(),
+                {
+                    "guid": "g-junk",
+                    "file": "archive/2026/05/01.md",
+                    "offset": md_archive.read_feed_index(
+                        feeds_dir / "feed-1.jsonl"
+                    )[1][0]["offset"],
+                    "category": "Tech",
+                    "summary": "manual restore",
+                    "score": 8,
+                    "classified_at": "2026-12-23T00:00:00Z",
+                },
+            )
+            second = curate_archive(
+                archive_root, feeds_dir, apply=True, now="2026-12-24T00:00:00Z"
+            )
+            self.assertEqual(second["annotations_written"], 0)
+            self.assertEqual(second["overridden"], 1)
+            _header, records = md_archive.read_feed_index(
+                feeds_dir / "feed-1.jsonl"
+            )
+            latest = [r for r in records if r.get("kind") == "annotation"][-1]
+            self.assertEqual(latest["guid"], "g-junk")
+            self.assertEqual(latest["category"], "Tech")
+
+    def test_audit_uses_prose_length_not_raw_url_length(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_root = Path(tmp) / "archive"
+            feeds_dir = Path(tmp) / "feeds"
+            links = "\n".join(
+                f"- [very long label {index}](https://example.com/{'x' * 300})"
+                for index in range(6)
+            )
+            records = md_archive.append_articles(
+                tmp,
+                [
+                    (
+                        _meta(guid=f"g-{index}", link=f"https://a.com/{index}", title=f"T{index}"),
+                        f"Short prose. {links}\n",
+                    )
+                    for index in range(5)
+                ],
+            )
+            md_archive.append_feed_records(feeds_dir, _feed_meta(), records)
+            report = audit_archive(archive_root, feeds_dir, feeds_config=None)
+            self.assertEqual(report["low_yield_feed_count"], 1)
+            self.assertLess(report["feeds"][0]["median_prose_chars"], 500)
+
     def test_audit_reports_low_yield_and_keeps_short_notes(self):
         with tempfile.TemporaryDirectory() as tmp:
             archive_root = Path(tmp) / "archive"

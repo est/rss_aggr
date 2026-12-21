@@ -6,8 +6,9 @@ image/link-only stubs, excerpt previews and strict link roundups). Short but
 legitimate notes are *not* rejected by length alone; the audit command reports
 feed-level yield so whole-feed curation can be reviewed separately.
 
-Curation is append-only and reversible: it writes a ``category=skip``
-annotation (the existing hiding mechanism) and never rewrites the archive.
+Curation is append-only: it writes a ``category=skip`` annotation (the
+existing hiding mechanism) and never rewrites the archive. A newer non-skip
+annotation overrides curation and is preserved on subsequent runs.
 """
 from __future__ import annotations
 
@@ -128,7 +129,6 @@ def body_metrics(body: str) -> dict:
     text = _MD_PUNCT_RE.sub(" ", text)
     prose_chars = len(_WS_RE.sub("", text))
     return {
-        "chars": len((body or "").strip()),
         "body_chars": len((body or "").strip()),
         "prose_chars": prose_chars,
         "links": link_count,
@@ -265,24 +265,12 @@ def _record_path(archive_root: Path, archive_file: str) -> Path:
     return archive_root / path
 
 
-def _read_body_from_record(
-    archive_root: Path,
-    record: dict,
-    cache: dict[Path, bytes | None],
-) -> str | None:
-    """Read a body using the index offsets, cached per daily archive file."""
+def _read_body_from_record(archive_root: Path, record: dict) -> str | None:
+    """Read a body using the index offsets without caching whole archive files."""
     archive_file = record.get("file")
     if not archive_file:
         return None
     path = _record_path(archive_root, archive_file)
-    if path not in cache:
-        try:
-            cache[path] = path.read_bytes()
-        except OSError:
-            cache[path] = None
-    raw = cache.get(path)
-    if raw is None:
-        return None
     body_offset = record.get("body_offset")
     body_len = record.get("body_len")
     if (
@@ -292,14 +280,33 @@ def _read_body_from_record(
         and isinstance(body_len, int)
         and not isinstance(body_len, bool)
         and body_len >= 0
-        and body_offset + body_len <= len(raw)
     ):
         try:
-            return raw[body_offset : body_offset + body_len].decode("utf-8")
-        except UnicodeDecodeError:
+            with path.open("rb") as handle:
+                handle.seek(body_offset)
+                raw = handle.read(body_len)
+            if len(raw) == body_len:
+                return raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError):
             return None
+    offset = record.get("offset")
+    length = record.get("length")
+    if (
+        not isinstance(offset, int)
+        or isinstance(offset, bool)
+        or offset < 0
+        or (
+            length is not None
+            and (
+                not isinstance(length, int)
+                or isinstance(length, bool)
+                or length < 0
+            )
+        )
+    ):
+        return None
     try:
-        parsed = md_archive.read_record(path, record.get("offset"), record.get("length"))
+        parsed = md_archive.read_record(path, offset, length)
     except (OSError, ValueError):
         return None
     return str(parsed.get("body") or "")
@@ -319,27 +326,39 @@ def _annotation_rank(record: dict, index: int) -> tuple:
 
 def _annotation_indexes(
     records: list[dict],
-) -> tuple[dict[str, tuple[tuple, dict]], dict[tuple, tuple[tuple, dict]]]:
-    """Index newest annotations by guid and by (file, offset)."""
+) -> tuple[
+    dict[str, tuple[tuple, dict]],
+    dict[tuple, tuple[tuple, dict]],
+    set[str],
+    set[tuple],
+]:
+    """Index newest annotations by guid/file-offset and curated identities."""
     by_guid: dict[str, tuple[tuple, dict]] = {}
     by_file_offset: dict[tuple, tuple[tuple, dict]] = {}
+    curated_guids: set[str] = set()
+    curated_file_offsets: set[tuple] = set()
     for index, record in enumerate(records):
         if str(record.get("kind") or "article") != "annotation":
             continue
         rank = _annotation_rank(record, index)
         guid = str(record.get("guid") or "").strip()
+        file = str(record.get("file") or "")
+        offset = record.get("offset")
         if guid:
             previous = by_guid.get(guid)
             if previous is None or rank > previous[0]:
                 by_guid[guid] = (rank, record)
-        file = str(record.get("file") or "")
-        offset = record.get("offset")
         if file and isinstance(offset, int) and not isinstance(offset, bool):
             key = (file, offset)
             previous = by_file_offset.get(key)
             if previous is None or rank > previous[0]:
                 by_file_offset[key] = (rank, record)
-    return by_guid, by_file_offset
+        if str(record.get("summary") or "").startswith("quality filter:"):
+            if guid:
+                curated_guids.add(guid)
+            if file and isinstance(offset, int) and not isinstance(offset, bool):
+                curated_file_offsets.add((file, offset))
+    return by_guid, by_file_offset, curated_guids, curated_file_offsets
 
 
 def _latest_annotation(
@@ -382,17 +401,19 @@ def curate_archive(
     """Scan feed indexes and optionally append skip annotations for junk.
 
     Idempotent: records whose latest annotation is already ``skip`` are left
-    untouched. With ``apply=False`` this is a dry run that only reports counts.
+    untouched. If an article was previously curated and a newer non-skip
+    annotation exists (manual/AI override), it is not hidden again. With
+    ``apply=False`` this is a dry run that only reports counts.
     """
     archive_root = _archive_root(archive)
     feeds_dir = Path(feeds)
     timestamp = now or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    cache: dict[Path, bytes | None] = {}
     by_reason: Counter = Counter()
     by_feed: dict[str, dict] = defaultdict(lambda: {"title": "", "flagged": 0, "reasons": Counter()})
     scanned = 0
     flagged = 0
     already_skipped = 0
+    overridden = 0
     annotations_written = 0
     read_errors = 0
 
@@ -411,7 +432,12 @@ def curate_archive(
                 "site_url": header.get("site_url") or "",
                 "title": header.get("title") or "",
             }
-            by_guid, by_file_offset = _annotation_indexes(records)
+            (
+                by_guid,
+                by_file_offset,
+                curated_guids,
+                curated_file_offsets,
+            ) = _annotation_indexes(records)
             pending_annotations: list[dict] = []
             feed_info = by_feed[feed_meta["feed_id"]]
             feed_info["title"] = feed_meta["title"]
@@ -420,7 +446,28 @@ def curate_archive(
                 if str(record.get("kind") or "article") != "article":
                     continue
                 scanned += 1
-                body = _read_body_from_record(archive_root, record, cache)
+                guid = str(record.get("guid") or "").strip()
+                record_file = str(record.get("file") or "")
+                record_offset = record.get("offset")
+                file_offset_key = (record_file, record_offset)
+                was_curated = (
+                    (guid and guid in curated_guids)
+                    or (
+                        record_file
+                        and isinstance(record_offset, int)
+                        and not isinstance(record_offset, bool)
+                        and file_offset_key in curated_file_offsets
+                    )
+                )
+                latest = _latest_annotation(record, by_guid, by_file_offset)
+                if _is_skip(latest):
+                    already_skipped += 1
+                    continue
+                if was_curated and latest is not None:
+                    # A newer non-skip annotation explicitly restored it.
+                    overridden += 1
+                    continue
+                body = _read_body_from_record(archive_root, record)
                 if body is None:
                     read_errors += 1
                     continue
@@ -432,20 +479,16 @@ def curate_archive(
                 )
                 if reason is None:
                     continue
-                latest = _latest_annotation(record, by_guid, by_file_offset)
-                if _is_skip(latest):
-                    already_skipped += 1
-                    continue
                 flagged += 1
                 by_reason[reason] += 1
                 feed_info["flagged"] += 1
                 feed_info["reasons"][reason] += 1
                 pending_annotations.append(
                     {
-                        "guid": str(record.get("guid") or ""),
+                        "guid": guid,
                         "link": str(record.get("link") or ""),
-                        "file": str(record.get("file") or ""),
-                        "offset": record.get("offset"),
+                        "file": record_file,
+                        "offset": record_offset,
                         "category": "skip",
                         "summary": f"quality filter: {reason}",
                         "score": None,
@@ -463,6 +506,7 @@ def curate_archive(
         "scanned": scanned,
         "flagged": flagged,
         "already_skipped": already_skipped,
+        "overridden": overridden,
         "annotations_written": annotations_written,
         "read_errors": read_errors,
         "by_reason": dict(sorted(by_reason.items())),
@@ -524,7 +568,6 @@ def audit_archive(
     archive_root = _archive_root(archive)
     feeds_dir = Path(feeds)
     titles = _load_feed_titles(feeds_config)
-    cache: dict[Path, bytes | None] = {}
     whois_data: dict = {"domains": {}}
     whois_cache_path = Path(whois_cache) if whois_cache else None
     if whois_cache_path is not None and whois_cache_path.is_file():
@@ -538,12 +581,14 @@ def audit_archive(
     total = 0
     by_reason: Counter = Counter()
     short_notes = 0
+    read_errors = 0
 
     if feeds_dir.is_dir():
         for index_path in sorted(feeds_dir.glob("*.jsonl")):
             try:
                 header, records = md_archive.read_feed_index(index_path)
             except (OSError, ValueError):
+                read_errors += 1
                 continue
             if not header:
                 continue
@@ -556,12 +601,14 @@ def audit_archive(
             for record in records:
                 if str(record.get("kind") or "article") != "article":
                     continue
-                body = _read_body_from_record(archive_root, record, cache)
+                body = _read_body_from_record(archive_root, record)
                 if body is None:
+                    read_errors += 1
                     continue
                 total += 1
                 stripped = body.strip()
-                lengths[feed_id].append(len(stripped))
+                prose_chars = body_metrics(stripped)["prose_chars"]
+                lengths[feed_id].append(prose_chars)
                 reason = assess_article(
                     str(record.get("title") or ""),
                     stripped,
@@ -571,7 +618,7 @@ def audit_archive(
                 if reason:
                     by_reason[reason] += 1
                     reason_by_feed[feed_id]["reasons"][reason] += 1
-                elif len(stripped) < 100:
+                elif prose_chars < 100:
                     short_notes += 1
 
     feeds_report = []
@@ -604,7 +651,7 @@ def audit_archive(
             "title": feed_titles.get(feed_id, feed_id),
             "url": feed_urls.get(feed_id, ""),
             "articles": count,
-            "median_body_chars": int(median),
+            "median_prose_chars": int(median),
             "short_ratio": round(short_ratio, 3),
             "flagged": flagged,
             "reasons": dict(sorted(reasons.items())),
@@ -625,13 +672,14 @@ def audit_archive(
         ):
             young_high_volume.append(item)
 
-    feeds_report.sort(key=lambda item: (item["median_body_chars"], -item["articles"]))
-    low_yield.sort(key=lambda item: (-item["articles"], item["median_body_chars"]))
-    young_high_volume.sort(key=lambda item: (-item["articles"], item["median_body_chars"]))
+    feeds_report.sort(key=lambda item: (item["median_prose_chars"], -item["articles"]))
+    low_yield.sort(key=lambda item: (-item["articles"], item["median_prose_chars"]))
+    young_high_volume.sort(key=lambda item: (-item["articles"], item["median_prose_chars"]))
     generated_at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
         "generated_at": generated_at,
         "records": total,
+        "read_errors": read_errors,
         "by_reason": dict(sorted(by_reason.items())),
         "short_notes_kept": short_notes,
         "low_yield_feed_count": len(low_yield),
@@ -670,8 +718,8 @@ def _render_audit_markdown(report: dict) -> str:
             "",
             "## Low-yield feeds (review for whole-feed skip)",
             "",
-            "| Articles | Median chars | <500 ratio | Flagged | Domain age (d) | Feed | URL |",
-            "|----------|--------------|------------|---------|----------------|------|-----|",
+            "| Articles | Median prose chars | <500 ratio | Flagged | Domain age (d) | Feed | URL |",
+            "|----------|--------------------|------------|---------|----------------|------|-----|",
         ]
     )
     for item in report.get("low_yield_feeds") or []:
@@ -679,7 +727,7 @@ def _render_audit_markdown(report: dict) -> str:
         age = item.get("domain_age_days")
         age_text = "—" if age is None else str(age)
         lines.append(
-            f"| {item['articles']} | {item['median_body_chars']} | "
+            f"| {item['articles']} | {item['median_prose_chars']} | "
             f"{item['short_ratio']:.0%} | {item['flagged']} | {age_text} | {title} | {item['url']} |"
         )
     lines.extend(
@@ -744,6 +792,7 @@ def _cmd_curate(args) -> int:
     print(
         f"Curation ({mode}): scanned {summary['scanned']}, flagged {summary['flagged']} "
         f"({summary['by_reason']}), already skipped {summary['already_skipped']}, "
+        f"overridden {summary.get('overridden', 0)}, "
         f"annotations written {summary['annotations_written']}, "
         f"read errors {summary['read_errors']}",
         flush=True,

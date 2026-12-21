@@ -4,93 +4,129 @@
 Usage:
     python3 vxna/scrape.py [--token TOKEN] [--pages N]
 
-The token can also be set via VXNA_TOKEN environment variable.
+Prefer setting the token via the VXNA_TOKEN environment variable so it does not
+appear in process arguments.
 """
 
 import argparse
 import json
 import os
 import re
-import subprocess
 import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.urls import canonical_url, is_safe_public_http_url  # noqa: E402
+
+USER_AGENT = "rss_aggr/1.0 (+https://github.com/est/rss_aggr/)"
 
 
 def fetch_page(token: str, page: int) -> list:
     """Fetch a single page of VXNA topics via V2EX API v2."""
-    # Support token with or without "Bearer " prefix
     auth = token if token.startswith("Bearer ") else f"Bearer {token}"
-    result = subprocess.run(
-        ["curl", "-s", "-H", f"Authorization: {auth}",
-         f"https://www.v2ex.com/api/v2/nodes/vxna/topics?p={page}"],
-        capture_output=True, text=True, timeout=30
+    url = f"https://www.v2ex.com/api/v2/nodes/vxna/topics?p={page}"
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": auth,
+            "User-Agent": USER_AGENT,
+            "Accept": "application/json",
+        },
     )
     try:
-        data = json.loads(result.stdout)
-        return data.get("result", [])
-    except (json.JSONDecodeError, KeyError):
+        with urllib.request.urlopen(request, timeout=30) as response:
+            data = json.loads(response.read().decode("utf-8", errors="replace"))
+    except (urllib.error.URLError, OSError, ValueError):
         return []
+    if not isinstance(data, dict):
+        return []
+    result = data.get("result", [])
+    return result if isinstance(result, list) else []
 
 
 def extract_rss_feeds(topic: dict) -> list[tuple[str, str, str]]:
     """Extract RSS feed URLs from a VXNA topic.
-    
+
     Returns list of (clean_title, rss_url, site_url).
     """
     content = topic.get("content", "")
     title = topic.get("title", "")
 
-    # Find all URLs in content
     urls = re.findall(r'https?://[^\s\)">\n]+', content)
-
-    # Filter for RSS-like URLs
-    rss_urls = [u.rstrip(',.)]') for u in urls
-                if re.search(r'(rss|feed|atom|\.xml)', u, re.I)]
-
-    # Also look for explicit "RSS: <url>" patterns
-    rss_explicit = re.findall(r'(?:RSS|rss|订阅源)[：:\s]*(https?://[^\s\)">\n]+)', content)
-    for u in rss_explicit:
-        u = u.rstrip(',.)]')
-        if u not in rss_urls:
-            rss_urls.append(u)
+    rss_urls = [
+        u.rstrip(",.)]")
+        for u in urls
+        if re.search(r"(rss|feed|atom|\.xml)", u, re.I)
+    ]
+    rss_explicit = re.findall(
+        r'(?:RSS|rss|订阅源)[：:\s]*(https?://[^\s\)">\n]+)', content
+    )
+    for url in rss_explicit:
+        url = url.rstrip(",.)]")
+        if url not in rss_urls:
+            rss_urls.append(url)
 
     feeds = []
     for url in rss_urls:
-        site_match = re.search(r'https?://([^/]+)', url)
-        site = f'https://{site_match.group(1)}' if site_match else ''
-        clean_title = re.sub(r'申请(收录|更换|移除)|个人博客|～|~', '', title).strip(': ：')
+        if not is_safe_public_http_url(url):
+            continue
+        site_match = re.search(r"https?://([^/]+)", url)
+        site = f"https://{site_match.group(1)}" if site_match else ""
+        if site and not is_safe_public_http_url(site):
+            site = ""
+        clean_title = re.sub(r"申请(收录|更换|移除)|个人博客|～|~", "", title).strip(": ：")
         feeds.append((clean_title, url, site))
-
     return feeds
 
 
+def _toml_string(value: str) -> str:
+    return json.dumps(str(value), ensure_ascii=False)
+
+
 def load_existing_urls(feeds_file: str) -> set:
-    """Load existing feed URLs from feeds.toml."""
+    """Load existing feed URLs from feeds.toml as canonical keys."""
     try:
-        with open(feeds_file) as f:
-            content = f.read()
-        return set(re.findall(r'url = "([^"]+)"', content))
+        content = Path(feeds_file).read_text(encoding="utf-8")
     except FileNotFoundError:
         return set()
+    urls = set()
+    for raw in re.findall(r'url\s*=\s*"((?:[^"\\]|\\.)*)"', content):
+        try:
+            value = json.loads(f'"{raw}"')
+        except ValueError:
+            value = raw
+        urls.add(canonical_url(value) or value)
+    return urls
 
 
 def add_feeds_to_toml(feeds_file: str, new_feeds: list[tuple[str, str, str]]):
-    """Append new feeds to feeds.toml."""
+    """Append new feeds to feeds.toml with escaped TOML strings."""
     lines = []
     for title, url, site in new_feeds:
-        safe_title = title.replace('"', "'")[:60] if title else url.split('//')[-1].split('/')[0]
-        lines.append('\n[[category.feed]]')
-        lines.append(f'title = "{safe_title}"')
-        lines.append(f'url = "{url}"')
-        lines.append(f'site = "{site}"')
+        clean_title = title[:60] if title else url.split("//")[-1].split("/")[0]
+        lines.append("")
+        lines.append("[[category.feed]]")
+        lines.append(f"title = {_toml_string(clean_title)}")
+        lines.append(f"url = {_toml_string(url)}")
+        lines.append(f"site = {_toml_string(site)}")
+        lines.append("")
 
-    with open(feeds_file, 'a') as f:
-        f.write('\n'.join(lines) + '\n')
+    with open(feeds_file, "a", encoding="utf-8") as handle:
+        handle.write("\n".join(lines))
 
 
 def main():
     parser = argparse.ArgumentParser(description="Scrape VXNA for RSS feeds")
-    parser.add_argument("--token", default=os.environ.get("VXNA_TOKEN", ""),
-                        help="V2EX API bearer token")
+    parser.add_argument(
+        "--token",
+        default=os.environ.get("VXNA_TOKEN", ""),
+        help="V2EX API bearer token (prefer VXNA_TOKEN env var)",
+    )
     parser.add_argument("--pages", type=int, default=50, help="Max pages to scrape")
     parser.add_argument("--feeds-file", default="feeds.toml", help="Path to feeds.toml")
     parser.add_argument("--dry-run", action="store_true", help="Don't write, just print")
@@ -110,29 +146,28 @@ def main():
             print(f"Page {page}: empty - stopping")
             break
         print(f"Page {page}: {len(topics)} topics")
-        for t in topics:
-            all_feeds.extend(extract_rss_feeds(t))
+        for topic in topics:
+            all_feeds.extend(extract_rss_feeds(topic))
 
-    # Deduplicate by URL
     seen = set()
     unique = []
     for title, url, site in all_feeds:
-        if url not in seen:
-            seen.add(url)
-            unique.append((title, url, site))
+        key = canonical_url(url) or url
+        if key in seen or key in existing_urls:
+            continue
+        seen.add(key)
+        unique.append((title, url, site))
 
-    # Filter out existing
-    new_feeds = [(t, u, s) for t, u, s in unique if u not in existing_urls]
-    print(f"\nNew feeds found: {len(new_feeds)}")
-
+    print(f"\nNew feeds found: {len(unique)}")
     if args.dry_run:
-        for t, u, s in new_feeds:
-            print(f"  + {u}")
-    else:
-        add_feeds_to_toml(args.feeds_file, new_feeds)
-        print(f"Added {len(new_feeds)} new feeds to {args.feeds_file}")
-        for t, u, s in new_feeds:
-            print(f"  + {u}")
+        for _title, url, _site in unique:
+            print(f"  + {url}")
+        return
+
+    add_feeds_to_toml(args.feeds_file, unique)
+    print(f"Added {len(unique)} new feeds to {args.feeds_file}")
+    for _title, url, _site in unique:
+        print(f"  + {url}")
 
 
 if __name__ == "__main__":

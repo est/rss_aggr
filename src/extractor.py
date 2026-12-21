@@ -28,7 +28,7 @@ MAX_TEXT_CHARS = 100_000
 MIN_EXTRACTED_CHARS = 40
 
 _TEXT_CONTENT_TYPES = ("text/html", "application/xhtml+xml", "text/plain")
-_CHARSET_RE = re.compile(r"charset=([^\s;]+)", re.IGNORECASE)
+_CHARSET_RE = re.compile(r"charset\s*=\s*[\"']?([^\s;\"']+)", re.IGNORECASE)
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
@@ -145,17 +145,26 @@ def extract_article_text(
         return ""
 
     try:
-        html = raw.decode("utf-8", errors="replace")
-        if not _looks_like_html(html):
-            return ""
-        # Respect a declared charset when present; fall back to UTF-8 with
-        # replacement characters on unknown encodings or decode errors.
+        # Decode with the declared charset (or BOM) before checking whether
+        # the document looks like HTML, so UTF-16/GBK pages are handled too.
+        candidates: list[str] = []
         match = _CHARSET_RE.search(content_type)
         if match:
+            candidates.append(match.group(1).strip())
+        if raw.startswith(b"\xef\xbb\xbf"):
+            candidates.append("utf-8-sig")
+        elif raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+            candidates.append("utf-16")
+        candidates.append("utf-8")
+        html = ""
+        for encoding in candidates:
             try:
-                html = raw.decode(match.group(1).strip(), errors="replace")
+                html = raw.decode(encoding, errors="replace")
+                break
             except (LookupError, UnicodeError):
-                pass
+                continue
+        if not _looks_like_html(html):
+            return ""
     except Exception:  # noqa: BLE001 - extraction is best-effort
         return ""
 

@@ -162,6 +162,33 @@ def test_extract_caps_bytes_read():
     assert response.closed is True
 
 
+def test_extract_decodes_quoted_charset_and_utf16_pages():
+    html = "<html><body><article><p>中文正文内容</p></article></body></html>"
+    response = _FakeResponse(
+        html.encode("gbk"), content_type='text/html; charset="gbk"'
+    )
+    seen: list[str] = []
+    with patch("src.extractor.requests.get", return_value=response):
+        with patch(
+            "trafilatura.extract",
+            side_effect=lambda page, **_kw: (seen.append(page), "中文正文内容" * 10)[1],
+        ):
+            assert extractor.extract_article_text("https://example.com/post")
+    assert "中文正文内容" in seen[0]
+
+    utf16 = _FakeResponse(
+        html.encode("utf-16"), content_type="text/html; charset=utf-16"
+    )
+    seen.clear()
+    with patch("src.extractor.requests.get", return_value=utf16):
+        with patch(
+            "trafilatura.extract",
+            side_effect=lambda page, **_kw: (seen.append(page), "中文正文内容" * 10)[1],
+        ):
+            assert extractor.extract_article_text("https://example.com/post")
+    assert "中文正文内容" in seen[0]
+
+
 def test_extract_scrubs_extracted_markdown_links_and_markup():
     html = b"<html><body><article><p>Hello</p></article></body></html>"
     response = _FakeResponse(html)

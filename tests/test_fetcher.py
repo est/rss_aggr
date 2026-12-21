@@ -111,6 +111,23 @@ class FetchFeedTests(unittest.TestCase):
         self.assertIn("last_modified", feed_state)
         parse.assert_not_called()
 
+    def test_304_without_validators_preserves_existing_state(self):
+        resp = _response(304)
+        feed_state = {
+            "etag": '"old"',
+            "last_modified": "Wed, 01 Jan 2025 00:00:00 GMT",
+        }
+        with mock.patch("src.fetcher._request_with_retry", return_value=resp), \
+                mock.patch("src.fetcher.feedparser.parse") as parse:
+            result = fetch_feed(FEED, feed_state=feed_state)
+
+        self.assertEqual(result["status"], "not_modified")
+        self.assertEqual(feed_state["etag"], '"old"')
+        self.assertEqual(
+            feed_state["last_modified"], "Wed, 01 Jan 2025 00:00:00 GMT"
+        )
+        parse.assert_not_called()
+
     def test_http_error_returns_error_status(self):
         resp = _response(404)
         exc = requests.exceptions.HTTPError("404 Client Error", response=resp)
