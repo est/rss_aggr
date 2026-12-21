@@ -3,12 +3,14 @@ from urllib.parse import urlparse
 
 
 def _extract_domain(url: str) -> str:
+    if not isinstance(url, str):
+        return ""
     try:
-        host = urlparse(url).hostname or ""
+        host = urlparse(url.strip()).hostname or ""
         if host.startswith("www."):
             host = host[4:]
         return host
-    except ValueError:
+    except (ValueError, TypeError):
         return ""
 
 
@@ -24,20 +26,25 @@ def is_aggregator(entries: list[dict], threshold: float = 0.7, min_articles: int
 
     domains = set()
     authors = set()
+    authored_entries = 0
 
     for entry in entries:
         domain = _extract_domain(entry.get("link", ""))
         if domain:
             domains.add(domain)
 
-        author = (entry.get("author") or "").strip()
+        raw_author = entry.get("author")
+        author = raw_author.strip() if isinstance(raw_author, str) else ""
         if author:
             authors.add(author.lower())
+            authored_entries += 1
 
     domain_ratio = len(domains) / len(entries)
     if domain_ratio < threshold:
         return False
     if not authors:
         return True
-    author_ratio = len(authors) / len(entries)
+    # Author diversity is measured only over entries that actually expose an
+    # author; entries with no author must not dilute a sparse author set.
+    author_ratio = len(authors) / authored_entries
     return author_ratio >= threshold

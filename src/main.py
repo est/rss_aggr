@@ -37,7 +37,7 @@ from src.feed_state import (
 )
 from src.opml_parser import parse_feeds
 from src.paths import ARCHIVE_DIR, FEEDS_DIR, OUTPUT_DIR
-from src.sanitize import sanitize_html, sanitize_text
+from src.sanitize import sanitize_html, sanitize_markdown, sanitize_text
 from src.storage import _update_index, save_daily_results
 from src.urls import canonical_url, is_safe_http_url
 
@@ -193,29 +193,60 @@ def _load_feed_index_keys(feeds_dir: str, feed_meta: dict) -> tuple[dict, set[st
     return feed_meta, keys
 
 
-def _load_all_feed_index_keys(feeds_dir: str) -> set[str]:
+def _load_all_feed_index_keys(feeds_dir: str) -> tuple[set[str], dict[str, set[str]]]:
     """Load article dedup keys from every existing ``feeds/*.jsonl`` index.
 
-    ``article_state.json`` expires quickly, so a syndicated article would be
-    re-archived when it later appears in another feed. The feed indexes are the
-    durable record of what has already been archived, so seed the run's dedup
-    keys from all of them. Unreadable indexes only warn: a broken index must
-    not abort the fetch.
+    Link keys are global: a syndicated article can appear in another feed and
+    should not be archived twice. GUID keys only have feed-local meaning
+    (RSS/Atom GUIDs are not globally unique), so they are returned per feed.
+
+    Returns ``(global_link_keys, keys_by_feed_url)`` where the latter contains
+    both link and guid keys for each feed. Unreadable indexes only warn: a
+    broken index must not abort the fetch.
     """
-    keys: set[str] = set()
+    link_keys: set[str] = set()
+    by_feed: dict[str, set[str]] = {}
     base = Path(feeds_dir)
     if not base.exists():
-        return keys
+        return link_keys, by_feed
     for path in sorted(base.glob("*.jsonl")):
         try:
-            _header, records = md_archive.read_feed_index(path)
+            header, records = md_archive.read_feed_index(path)
         except (OSError, ValueError) as exc:
             print(f"[{ts()}] WARNING: cannot read feed index {path}: {exc}", flush=True)
             continue
+        feed_url = (header or {}).get("feed_url") or ""
+        feed_keys = by_feed.setdefault(feed_url, set())
         for record in records:
             if record.get("kind", "article") == "article":
-                keys.update(article_keys(record))
-    return keys
+                for key in article_keys(record):
+                    feed_keys.add(key)
+                    if key.startswith("link:"):
+                        link_keys.add(key)
+    return link_keys, by_feed
+
+
+def _article_scope(article: dict) -> str:
+    """Feed identity used to scope GUID dedup/annotation keys."""
+    return (
+        (article.get("feed_url") or "").strip()
+        or (article.get("feed_id") or "").strip()
+        or (article.get("xml_url") or "").strip()
+    )
+
+
+def _index_existing_articles(articles: list[dict]) -> tuple[dict[str, dict], dict[tuple[str, str], dict]]:
+    """Index existing metadata rows by global link key and feed-scoped guid."""
+    by_link: dict[str, dict] = {}
+    by_guid: dict[tuple[str, str], dict] = {}
+    for article in articles:
+        scope = _article_scope(article)
+        for key in article_keys(article):
+            if key.startswith("link:"):
+                by_link.setdefault(key, article)
+            elif key.startswith("guid:") and scope:
+                by_guid.setdefault((scope, key), article)
+    return by_link, by_guid
 
 
 def _archive_article_meta(entry: dict, feed_meta: dict, fetched_at: str) -> dict:
@@ -446,6 +477,14 @@ def step_fetch():
     print(f"[{ts()}] {len(all_feeds)} feeds total", flush=True)
 
     state = load_state()
+    if force_refresh:
+        # Do not keep stale ETag/Last-Modified validators after a cache miss:
+        # a conditional request against an old validator could yield 304 and
+        # hide changes that happened while the cache was gone.
+        for info in (state.get("feeds") or {}).values():
+            if isinstance(info, dict):
+                info.pop("etag", None)
+                info.pop("last_modified", None)
     if Path("feeds.toml").is_file():
         removed = prune_feeds(state, collect_feed_urls("feeds.toml"))
         if removed:
@@ -470,7 +509,7 @@ def step_fetch():
         print(f"[{ts()}] No feeds to fetch", flush=True)
         return
 
-    existing_index_keys = _load_all_feed_index_keys(feeds_dir)
+    existing_link_keys, existing_keys_by_feed = _load_all_feed_index_keys(feeds_dir)
     results = fetch_all_feeds(
         due_feeds,
         timeout=fetch_cfg.get("timeout_seconds", 15),
@@ -484,7 +523,9 @@ def step_fetch():
         full_text_min_chars=full_text_min_chars,
         full_text_timeout=full_text_timeout,
         full_text_max_per_feed=full_text_max_per_feed,
-        known_keys=existing_index_keys,
+        known_keys=existing_link_keys,
+        known_keys_by_feed=existing_keys_by_feed,
+        deadline_seconds=limits.get("fetch_deadline_seconds", 1800),
     )
 
     aggregator_feeds = 0
@@ -520,19 +561,19 @@ def step_fetch():
 
     # Existing metadata rows are used for dedup so a cache miss can reattach an
     # archive reference to a pending record without creating a duplicate.
-    existing_by_key: dict[str, dict] = {}
-    for article in load_articles():
-        for key in article_keys(article):
-            existing_by_key.setdefault(key, article)
+    # Links are global; GUIDs are scoped to the feed because RSS/Atom GUIDs
+    # are only guaranteed unique within one feed.
+    existing_by_link, existing_by_guid = _index_existing_articles(load_articles())
 
     run_links: set[str] = set()
-    # Seed dedup keys from every existing feed index, not just the current
+    # Seed link keys from every existing feed index, not just the current
     # feed's, so an article archived by another feed is skipped even after the
-    # article-state cache has expired.
-    run_keys: set[str] = set(existing_index_keys)
+    # article-state cache has expired. GUID keys stay feed-scoped.
+    run_link_keys: set[str] = set(existing_link_keys)
+    run_guid_keys: dict[str, set[str]] = {}
     index_cache: dict[str, tuple[dict, set[str]]] = {}
     metadata_entries: list[dict] = []
-    feed_records: list[tuple[dict, dict]] = []
+    feed_records_by_feed: dict[str, tuple[dict, list[dict]]] = {}
     archived_count = 0
 
     for r in results:
@@ -553,18 +594,36 @@ def step_fetch():
             keys = article_keys(entry)
             if not keys:
                 continue
+            link_keys = [key for key in keys if key.startswith("link:")]
+            guid_keys = [key for key in keys if key.startswith("guid:")]
+            feed_scope = _article_scope(feed_meta)
             canonical = canonical_url(link) or link
-            if any(key in run_keys for key in keys):
+            if any(key in run_link_keys for key in link_keys):
                 continue
             if any(key in index_keys for key in keys):
+                # index_keys is loaded from this feed's own index only.
+                continue
+            if any(
+                key in run_guid_keys.get(feed_scope, set())
+                for key in guid_keys
+            ):
                 continue
             if canonical and canonical in run_links:
                 continue
 
             existing = next(
-                (existing_by_key[key] for key in keys if key in existing_by_key),
+                (existing_by_link[key] for key in link_keys if key in existing_by_link),
                 None,
             )
+            if existing is None and feed_scope:
+                existing = next(
+                    (
+                        existing_by_guid[(feed_scope, key)]
+                        for key in guid_keys
+                        if (feed_scope, key) in existing_by_guid
+                    ),
+                    None,
+                )
             existing_ref = article_archive_ref(existing) if existing else None
             if existing is not None and (
                 _archive_ref_exists(existing_ref, archive_root)
@@ -574,7 +633,13 @@ def step_fetch():
                 # this run cannot archive the same canonical link again.
                 if canonical:
                     run_links.add(canonical)
-                run_keys.update(article_keys(existing))
+                existing_keys = article_keys(existing)
+                run_link_keys.update(
+                    key for key in existing_keys if key.startswith("link:")
+                )
+                run_guid_keys.setdefault(feed_scope, set()).update(
+                    key for key in existing_keys if key.startswith("guid:")
+                )
                 continue
 
             body = sanitize_html(
@@ -584,14 +649,22 @@ def step_fetch():
             extracted = (entry.get("extracted_markdown") or "").strip()
             if extracted:
                 # Already Markdown from src.extractor; feeding it through
-                # sanitize_html would flatten paragraph breaks.
-                body = extracted.rstrip() + "\n"
+                # sanitize_html would flatten paragraph breaks, but still run
+                # the Markdown scrubber so archived copies stay safe.
+                body = sanitize_markdown(extracted).strip()
+                if body:
+                    body = body.rstrip() + "\n"
+            if not body.strip():
+                # Empty bodies are not useful content and would render as
+                # blank cards / distort short-content feed heuristics.
+                continue
             meta = _archive_article_meta(entry, feed_meta, fetched_at)
             items.append((meta, body))
             queued.append(entry)
             # Reserve the keys before writing so a later feed in the same run
             # cannot queue a duplicate.
-            run_keys.update(keys)
+            run_link_keys.update(link_keys)
+            run_guid_keys.setdefault(feed_scope, set()).update(guid_keys)
             if canonical:
                 run_links.add(canonical)
 
@@ -631,7 +704,10 @@ def step_fetch():
             metadata_entries.append(
                 _article_metadata_record(entry, feed_meta, record)
             )
-            feed_records.append((feed_meta, record))
+            group_key = feed_meta["feed_id"]
+            if group_key not in feed_records_by_feed:
+                feed_records_by_feed[group_key] = (feed_meta, [])
+            feed_records_by_feed[group_key][1].append(record)
             archived_count += 1
 
     if metadata_entries:
@@ -640,9 +716,9 @@ def step_fetch():
         # index can be rebuilt from the archive; the reverse order could leave
         # indexed records that no future fetch can attach to metadata.
         added, refreshed = store_fetched_entries(metadata_entries)
-        for feed_meta, record in feed_records:
+        for feed_meta, records in feed_records_by_feed.values():
             try:
-                md_archive.append_feed_record(feeds_dir, feed_meta, record)
+                md_archive.append_feed_records(feeds_dir, feed_meta, records)
             except Exception as exc:  # noqa: BLE001 - fail the step
                 raise RuntimeError(
                     f"failed to append feed index record for {feed_meta['feed_id']}: {exc}"
@@ -652,15 +728,27 @@ def step_fetch():
         # append failed above, the persisted ``indexed=false`` rows are repaired
         # from the archive on the next fetch.
         articles = load_articles()
-        by_key: dict[str, dict] = {}
-        for article in articles:
-            for key in article_keys(article):
-                by_key.setdefault(key, article)
+        by_link, by_guid = _index_existing_articles(articles)
         for entry in metadata_entries:
+            entry_keys = article_keys(entry)
             row = next(
-                (by_key[key] for key in article_keys(entry) if key in by_key),
+                (
+                    by_link[key]
+                    for key in entry_keys
+                    if key.startswith("link:") and key in by_link
+                ),
                 None,
             )
+            scope = _article_scope(entry)
+            if row is None and scope:
+                row = next(
+                    (
+                        by_guid[(scope, key)]
+                        for key in entry_keys
+                        if key.startswith("guid:") and (scope, key) in by_guid
+                    ),
+                    None,
+                )
             if row is not None:
                 row["indexed"] = True
         save_articles(articles)
@@ -763,11 +851,19 @@ def step_classify():
     for a in articles:
         ref = article_archive_ref(a)
         if ref is None:
-            # Legacy metadata-only row: classify the title now rather than
-            # keeping it pending forever. Cleanup still owns its expiry.
+            # A pending row without an archive reference (for example a
+            # cold-start metadata row whose refs were stripped) must wait for
+            # fetch to re-attach the body. Classifying it title-only now would
+            # commit a terminal "classified" row and permanently lose the body.
             clear_content(a)
-            set_content_hydrated(a, "")
-            hydrated.append(a)
+            a["status"] = "pending"
+            a["archive_error"] = "missing archive reference"
+            a["archive_checked_at"] = _now_iso()
+            print(
+                f"[{ts()}] WARNING: keeping article pending; missing archive "
+                f"reference for {a.get('link') or a.get('guid') or '?'}",
+                flush=True,
+            )
             continue
         path = _archive_record_path(archive_root, ref["path"])
         try:
@@ -918,10 +1014,11 @@ def step_classify():
         # pending and the whole group is retried; annotations are append-only
         # and "latest wins", so a retry cannot lose the classification.
         if writable:
+            runtime_state = load_state()
             save_daily_results(
                 {"articles": writable},
                 data_dir,
-                last_fetched=now,
+                last_fetched=runtime_state.get("last_fetch") or now,
                 last_classified=now,
                 keep_days=0,
             )
@@ -941,10 +1038,12 @@ def step_classify():
                 flush=True,
             )
 
-    # Always regenerate the index, even when nothing was written.
+    # Always regenerate the index, even when nothing was written. Keep the
+    # real last-fetch timestamp instead of overwriting it with classify time.
+    runtime_state = load_state()
     _update_index(
         data_dir,
-        last_fetched=_now_iso(),
+        last_fetched=runtime_state.get("last_fetch") or "",
         last_classified=_last_classified_at(cached),
     )
 
@@ -991,18 +1090,6 @@ def step_report():
         )
     ai_enabled = config.get("ai", {}).get("enabled", True)
     status = build_status(data_dir=data_dir, ai_enabled=ai_enabled)
-    if not status["output"]["index_exists"]:
-        # The site index must exist even before the first classified article.
-        _update_index(
-            data_dir,
-            last_fetched=status["last_fetch"],
-            last_classified=status["last_classify"],
-        )
-        status = build_status(data_dir=data_dir, ai_enabled=ai_enabled)
-        # Record the repair so --check does not silently hide the condition.
-        status.setdefault("warnings", []).insert(
-            0, "output/index.md was missing and has been regenerated"
-        )
     write_status(status, root="status.json", data_dir=data_dir)
     summary = print_summary(status)
 
@@ -1035,7 +1122,7 @@ def step_check():
     config = load_config()
     limits = config.get("limits", {})
     ai_enabled = config.get("ai", {}).get("enabled", True)
-    data_dir, _archive_dir, _feeds_dir = _storage_paths(config)
+    data_dir, archive_dir, feeds_dir = _storage_paths(config)
 
     if validate_articles_file() == "corrupt":
         raise RuntimeError(
@@ -1045,14 +1132,24 @@ def step_check():
     # Always rebuild from the current runtime files. Reading a stale
     # status.json could make --check pass after the data changed.
     status = build_status(data_dir=data_dir, ai_enabled=ai_enabled)
-    write_status(status, root="status.json", data_dir=data_dir)
-
     violations = check_status(
         status,
         max_backlog=limits.get("max_backlog", 2000),
         freshness_hours=limits.get("freshness_hours", 24),
         ai_enabled=ai_enabled,
     )
+    archive_root = _archive_root(archive_dir)
+    if archive_root.exists():
+        for problem in md_archive.validate_archive(str(archive_root))[:5]:
+            violations.append(f"archive validation failed: {problem}")
+    feeds_path = Path(feeds_dir)
+    if feeds_path.is_dir():
+        for index_path in sorted(feeds_path.glob("*.jsonl")):
+            for problem in md_archive.validate_feed_index(index_path)[:3]:
+                violations.append(f"feed index validation failed: {problem}")
+    status["violations"] = violations
+    status["contract_ok"] = not violations
+    write_status(status, root="status.json", data_dir=data_dir)
     for warning in status.get("warnings") or []:
         print(f"WARNING: {warning}", flush=True)
 

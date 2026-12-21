@@ -5,7 +5,7 @@
 核心模型：
 
 - **`data` 分支** 是持久归档：`archive/YYYY/MM/DD.md`、`feeds/<feed_id>.jsonl`、`feed_state.json`、metadata-only `article_state.json`、`.gitattributes`。`output/` 是派生的摘要，旧快照可能残留，但下一份快照会删除且不再写入；`status.json` 不写入 `data`。
-- **Actions cache** 保存同一套数据的热副本：`feed_state.json`、`article_state.json`、`archive/`、`feeds/`、`output/`；不含 `status.json`。可能被 GitHub 驱逐，但不再是正文的唯一副本。
+- **Actions cache** 保存同一套数据的热副本：`feed_state.json`、`article_state.json`、`archive/`、`feeds/`；不含 `status.json` 和 `output/`。可能被 GitHub 驱逐，但不再是正文的唯一副本。
 - **`archive/` / `feeds/`** 在 `data` 上 append-only；`feed_state.json` / `article_state.json` 每轮整体替换。`status.json` 是当轮派生报告，可删除/重建。
 - 存储布局固定为 `archive/`、`feeds/`、`output/`；`config.toml` 的 `[storage]` 路径覆盖会被拒绝。
 - **Pages** 从 `src.render` 生成的 `_site/` artifact 部署，没有 Jekyll，也没有 `gh-pages`。
@@ -48,23 +48,23 @@ pytest -q
 |----------|----------|------|
 | Restore runtime cache | cache 服务/网络错误 | GitHub 侧故障时稍后重跑；不要手工伪造 `.runtime/` |
 | Restore runtime data | cache 未命中后 `data` 取不到、缺 `feed_state.json` / `article_state.json` 或 JSON 损坏 | 按第 3 节恢复 `data`；损坏必须修，不能绕过 |
-| Restore runtime data（warning） | `data` 不存在，回退 legacy `gh-pages` 或空状态 | 正常 bootstrap；确认日志里没有 error |
+| Restore runtime data（warning） | `data` 不存在，以空状态启动 | 正常 bootstrap；确认日志里没有 error |
 | Migrate runtime state | `state.json` / `articles.json` 损坏，或新文件写入失败 | 修复 legacy JSON 后重跑；也可手工 `python -m src.migrate_state` |
-| Migrate legacy articles | 旧 raw `articles.json` 损坏、`src.backfill` 失败 | 检查 `.legacy/`；可手工运行第 5 节回填 |
+| Migrate legacy articles | 旧 raw `articles.json` 损坏、`src.backfill` 失败 | 检查 `.backfill/`；可手工运行第 5 节回填 |
 | Validate runtime archive | 归档 framing/sha256 错误，或 feed 索引 header 损坏 | 第 4 节 repair/validate；索引损坏按第 6 节修复 |
 | Fetch RSS | `feed_state.json` 或 `article_state.json` 损坏、feeds 配置错误、网络问题 | 校验/恢复状态文件（第 3 节），重跑 |
 | Classify articles | `[ai] enabled = true` 时 API key 失效、额度不足、`base_url` 错误 | 轮换 key（第 9 节），检查 `config.toml`；默认 `enabled = false` 时该步骤是 no-op |
 | Cleanup | `article_state.json` 损坏 | 从 cache/`data` 恢复；不要手写空结构覆盖 |
 | Generate run report | `--report` 实现/数据问题 | 查看日志；修复后重跑 |
 | Render archive site | 归档记录损坏、`src.render` 依赖缺失 | 先校验归档（第 4 节），再重跑 |
-| Verify runtime contract | `--check` 发现 backlog/freshness 契约破坏 | 按日志修复；内容可能已发布，job 会保持红色 |
+| Verify runtime contract | `--check` 发现 backlog/freshness/空状态契约破坏 | 在 Publish health 之前运行并把 violations 写进 `health.json`；内容仍会发布，随后 `Fail on runtime contract violation` 让 job 标红；按日志修复 |
 | Prepare / Save runtime cache | 文件缺失、JSON/归档/索引校验失败 | warning 表示跳过保存；下一次按冷启动处理，不影响 job 成败 |
 | Snapshot archive to data branch | `data` clone/push 失败、归档校验拒绝、raw content 泄漏 | 按第 7 节处理；校验失败时远端 `data` 未被修改 |
 
 补充：
 
 - 同一 `rss-collect` 组的运行会排队，不会取消正在运行的采集。
-- `limits.max_feeds = 800`：当前活跃源约 1548，每 6 小时一轮，单源实际抓取间隔接近 12 小时。
+- `limits.max_feeds = 2000`（按当前活跃源约 1890、12 小时间隔，需要 >= `1890 × 24 / 12 = 3780` 次/天；4 次调度 × 2000 = 8000 次/天上限）；`fetch_deadline_seconds = 1800` 防止慢源把 fetch 拖过 60 分钟 job 上限。
 - `[fetch] full_text_mode = "off"`（默认）：不抓原文。设为 `"short"` 时，feed 摘要过短会尝试回抓原文；失败只保留原摘要，不会让 fetch 失败。
 - `[filter] skip_no_full_text = true`：新文章连续 `no_full_text_after` 篇正文短于 `min_full_text_chars` 后自动停用该 feed，`disabled_reason` 为 `rss does not provide full text`；用 `python -m src.feed_state --forget URL` 可恢复。
 - fetch/classify 可以安全重跑：`archive/`、`feeds/` 和 `article_state.json` 按归档坐标/链接/guid 去重；`output/` 只是派生摘要，不再作为去重依据。
@@ -140,7 +140,7 @@ gh workflow run "RSS Collection & Classification"
 - `feeds.toml` 按 canonical URL 去重（http/https、www、尾斜杠等），第一次出现的条目胜出；`--sync` 也会清理 canonical 重复项；
 - 仅从 `feeds.toml` 删除不够：只要 URL 还在 `sources.toml` 里，下一次 `--sync` 会把它加回；旧的禁用状态也仍在 `feed_state.json`。要彻底停止应保留条目并设 `skip = true`，要重新启用则按上面的 `--forget` + 冷启动流程。
 - 如果 `disabled_reason` 是 `rss does not provide full text`，说明该 feed 连续多篇新文章都只有短摘要，已被 `[filter] skip_no_full_text` 自动停用；确认仍需要它时，用上面的 `--forget` 流程恢复，或临时把 `skip_no_full_text` 设为 `false`。
-- `sync-feeds` 的源站抓取/解析失败会让 job 失败并不提交 `feeds.toml`；单个非法/内网 feed URL 只记 warning 并跳过。需要手工检查时可先运行 `python -m src.main --sync` 看完整日志。
+- `sync-feeds` 的源站抓取/解析失败会让 job 失败、不写也不提交 `feeds.toml`；单个非法/内网 feed URL 只记 warning 并跳过；同步改为保留原文件注释的追加写入。需要手工检查时可先运行 `python -m src.main --sync` 看完整日志。
 
 ## 3. 恢复 data 分支
 
@@ -202,7 +202,7 @@ legacy 名字 `state.json` / `articles.json` 只用于迁移期 fallback；如�
 新架构合并后的第一次运行会自动处理：
 
 - 如果 `data` 只有 legacy 的 `state.json` / `articles.json` / `status.json` / `output/`、没有 `archive/` / `feeds/`，恢复后先运行 `python -m src.migrate_state`，再运行一次 `src.backfill`；
-- 回填输入优先使用 cache 里的 legacy raw `articles.json`；否则使用旧 `gh-pages` 的 `articles.json` / `cache.json`；
+- 回填输入优先使用 cache 里的 legacy raw `articles.json` / `article_state.json`（不再读取旧 `gh-pages`）；
 - 两者都没有时，设置 `RSS_FORCE_FETCH=1`，重新抓取 14 天窗口并写入新归档。
 
 如果自动回填失败，按第 5 节手工执行。**不要**把旧 `archive/YYYY-MM-DD.jsonl` 当成新归档；快照会删除这些根级 `.jsonl`。
@@ -219,7 +219,7 @@ legacy 名字 `state.json` / `articles.json` 只用于迁移期 fallback；如�
 
 1. 确认远端 `data` 确实不存在；
 2. 手动运行 `collect`；
-3. 工作流尝试 legacy `gh-pages` 的 state/articles/output；都不存在时以空状态启动并重新抓取 14 天窗口；
+3. `data` 不存在时以空状态启动并重新抓取 14 天窗口（不再读取旧 `gh-pages`）；
 4. 首次成功后自动创建含归档和索引的 `data`。
 
 空状态意味着失败计数清零、禁用状态丢失、所有 feed 重新抓取；`archive/` 的 append-only 特性和 feed 索引去重保证不会重复写入已有记录，也不会删除已有记录。
@@ -427,16 +427,12 @@ git ls-tree -r --name-only origin/data | head -40
 
 新架构合并后的第一次成功运行会：
 
-1. 如果 `data` 不存在，尝试从旧 `gh-pages` 读取 legacy 的 `state.json` 和 raw `articles.json` / `cache.json`（`output/` 只是历史摘要，不参与去重或回填）；
-2. 如果 `data` 只有 ADR-016 布局（没有 `archive/` / `feeds/`），先运行 `python -m src.migrate_state` 拆分状态，再从 cache 或旧 `gh-pages` 取 raw articles 做一次 `src.backfill`；
+1. 如果 `data` 不存在，以空状态启动（不再读取旧 `gh-pages`）；
+2. 如果 `data` 只有 ADR-016 布局（没有 `archive/` / `feeds/`），先运行 `python -m src.migrate_state` 拆分状态，再从 cache/data 的 legacy raw articles 做一次 `src.backfill`；
 3. 如果都没有 raw articles，设置 `RSS_FORCE_FETCH=1` 重新抓取 14 天窗口并建立归档；
 4. 运行结束后创建或更新含 `archive/`、`feeds/`、`feed_state.json`、`article_state.json` 的 `data`。
 
-注意：以上迁移只在 cache 未命中时发生。合并后第一次运行如果 cache 仍然有效：
-
-- 若 cache 是旧 ADR-016，legacy `articles.json` 里的 raw 正文会被自动回填到新归档；
-- 若 cache 已包含新归档，则不需要迁移；
-- 需要强制从 `gh-pages` 迁移时，先删除 `rss-runtime-*` cache 再触发运行。
+注意：以上迁移只在 cache 未命中或旧布局数据存在时发生；`gh-pages` 回退路径已移除，确认新架构稳定后按上面命令删除远端 `gh-pages`。
 
 迁移验证：
 
@@ -464,7 +460,7 @@ git push origin --delete gh-pages
 ```
 
 - 删除前确认 Pages 的 **Settings → Pages → Source = GitHub Actions**，部署不依赖 `gh-pages`；
-- `scripts/migrate_branches.sh` 是 ADR-015 时代的 **legacy 工具**，会重写 `gh-pages`，新架构下不要执行；迁移交给第一次 `collect`、`src.migrate_state` 和 `src.backfill`；
+- `scripts/migrate_branches.sh` 和 `src/archive.py` 等 ADR-015/016 时代的 legacy 工具已移除；迁移交给 `src.migrate_state` 和 `src.backfill`；
 - 迁移用的 `backup/*` refs 按需保留；确认新架构稳定后再删：
 
 ```bash
@@ -525,8 +521,8 @@ AI 默认关闭（`config.toml` 的 `[ai] enabled = false`），此时无需 key
 
 cache 是热数据，随时可能被 GitHub 驱逐，这是设计内的：
 
-- **内容**：`feed_state.json`、`article_state.json`、`archive/`、`feeds/`、`output/`；不含 `status.json`。`status.json` 是派生报告，恢复时不会从 cache 读取；
-- **驱逐**：下一轮自动从 `data` 恢复 `archive/`、`feeds/`、`feed_state.json`、`article_state.json`；cache 里的 `output/` 也会恢复；`status.json` 不缓存，由本轮 `--report` 重新生成；正文不再依赖重新抓取。设置 `RSS_FORCE_FETCH=1` 刷新 14 天窗口；
+- **内容**：`feed_state.json`、`article_state.json`、`archive/`、`feeds/`；不含 `status.json` 和 `output/`。`status.json` 是派生报告，恢复时不会从 cache 读取；
+- **驱逐**：下一轮自动从 `data` 恢复 `archive/`、`feeds/`、`feed_state.json`、`article_state.json`；`status.json` 不缓存，由本轮 `--report`/`--check` 重新生成；正文不再依赖重新抓取。设置 `RSS_FORCE_FETCH=1` 刷新 14 天窗口，并清除旧 ETag/Last-Modified（下次为无条件请求）；
 - **损坏**：恢复步骤检测到非法 JSON 后 warning 并回退 `data`，不会把损坏内容写回；
 - **保存失败**：只影响下一次冷启动成本。日志中 `Prepare runtime cache` 的 `ok=false` 或 `Save runtime cache` 失败都不应手工补 cache；
 - **key**：`rss-runtime-${run_id}-${run_attempt}`，通过 `rss-runtime-` 前缀恢复最近一份。包含 `run_attempt` 后，重跑不会精确命中失败尝试的 cache；日常运行是前缀命中，`cache-hit` 通常为 `false`，以恢复后的文件校验为准；

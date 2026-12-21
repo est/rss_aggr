@@ -186,3 +186,21 @@ class SeenLinksTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CrossDayDedupeTests(unittest.TestCase):
+    def test_same_link_not_rewritten_on_a_different_day(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            article = {
+                "title": "Post",
+                "link": "https://example.com/post",
+                "author": "A",
+                "feed_title": "Feed",
+                "published": "2026-01-01T00:00:00Z",
+                "classification": {"category": "Tech", "summary": "s", "score": 5},
+            }
+            save_daily_results({"articles": [article]}, tmp, keep_days=0)
+            moved = dict(article, published="2026-01-02T00:00:00Z")
+            save_daily_results({"articles": [moved]}, tmp, keep_days=0)
+            self.assertTrue(Path(tmp, "2026", "0101.md").exists())
+            self.assertFalse(Path(tmp, "2026", "0102.md").exists())

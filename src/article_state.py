@@ -345,11 +345,42 @@ def store_fetched_entries(
     Returns ``(added, refreshed)`` where ``refreshed`` counts existing records
     that gained an archive reference.
     """
+    def _scope(article: dict) -> str:
+        return (
+            (article.get("feed_url") or "").strip()
+            or (article.get("feed_id") or "").strip()
+        )
+
     existing = load_articles(path)
-    by_key: dict[str, dict] = {}
+    by_link: dict[str, dict] = {}
+    by_guid: dict[tuple[str, str], dict] = {}
     for article in existing:
-        for key in article_keys(article):
-            by_key.setdefault(key, article)
+        scope = _scope(article)
+        for item_key in article_keys(article):
+            if item_key.startswith("link:"):
+                by_link.setdefault(item_key, article)
+            elif item_key.startswith("guid:") and scope:
+                by_guid.setdefault((scope, item_key), article)
+
+    def _register(article: dict) -> None:
+        scope = _scope(article)
+        for item_key in article_keys(article):
+            if item_key.startswith("link:"):
+                by_link.setdefault(item_key, article)
+            elif item_key.startswith("guid:") and scope:
+                by_guid.setdefault((scope, item_key), article)
+
+    def _find(keys: list[str], scope: str) -> dict | None:
+        for item_key in keys:
+            if item_key.startswith("link:") and item_key in by_link:
+                return by_link[item_key]
+        if scope:
+            for item_key in keys:
+                if item_key.startswith("guid:"):
+                    found = by_guid.get((scope, item_key))
+                    if found is not None:
+                        return found
+        return None
 
     now = datetime.now(timezone.utc).isoformat()
     added = 0
@@ -363,8 +394,8 @@ def store_fetched_entries(
         keys = article_keys(incoming)
         if not keys:
             continue
-
-        current = next((by_key[key] for key in keys if key in by_key), None)
+        scope = _scope(incoming)
+        current = _find(keys, scope)
         if current is None:
             key = _article_key(incoming)
             entry = dict(incoming)
@@ -378,8 +409,7 @@ def store_fetched_entries(
             entry["indexed"] = False
             entry["cached_at"] = incoming.get("cached_at") or now
             existing.append(entry)
-            for item_key in article_keys(entry):
-                by_key[item_key] = entry
+            _register(entry)
             added += 1
             dirty = True
             continue
@@ -414,8 +444,7 @@ def store_fetched_entries(
 
         if changed:
             dirty = True
-            for item_key in article_keys(current):
-                by_key.setdefault(item_key, current)
+            _register(current)
 
     if dirty:
         save_articles(existing, path)
@@ -449,8 +478,9 @@ def cleanup_articles(keep_days: int = 14, path: str = ARTICLE_STATE_FILE) -> int
     """Remove expired state entries.
 
     Classified/skipped entries are removed after one day; everything else
-    (pending/failed) after ``keep_days``. ``published`` is used when valid,
-    falling back to ``cached_at``. Entries with no usable date are expired.
+    (pending/failed) after ``keep_days``. ``cached_at`` is used first, falling
+    back to ``published`` (so newly fetched articles with old publish dates are
+    not deleted on the next run). Entries with no usable date are expired.
     """
     articles = load_articles(path)
     if not articles:
@@ -475,7 +505,7 @@ def cleanup_articles(keep_days: int = 14, path: str = ARTICLE_STATE_FILE) -> int
             )
         else:
             cutoff = pending_cutoff
-            dt = _parse_dt(a.get("published")) or _parse_dt(a.get("cached_at"))
+            dt = _parse_dt(a.get("cached_at")) or _parse_dt(a.get("published"))
         if dt is None or dt < cutoff:
             removed += 1
             continue

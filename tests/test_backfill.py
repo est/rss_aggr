@@ -175,6 +175,212 @@ class BackfillTests(unittest.TestCase):
             self.assertTrue(Path("feeds").is_dir())
             self.assertTrue(Path("archive").is_dir())
 
+    def test_backfill_repairs_index_from_archive_without_duplicating_body(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            Path("old.json").write_text(
+                json.dumps(_legacy_articles()), encoding="utf-8"
+            )
+            backfill("old.json", root=".", feeds_dir="feeds", out="articles1.json")
+            archive_files = sorted(Path("archive").rglob("*.md"))
+            sizes = {path: path.stat().st_size for path in archive_files}
+            for path in Path("feeds").glob("*.jsonl"):
+                path.unlink()
+
+            stats = backfill(
+                "old.json", root=".", feeds_dir="feeds", out="articles2.json"
+            )
+
+            self.assertEqual(stats["archived"], 0)
+            self.assertEqual(stats["skipped_existing"], 2)
+            self.assertEqual(stats["index_repaired"], 2)
+            for path in archive_files:
+                self.assertEqual(path.stat().st_size, sizes[path])
+            index_path = next(Path("feeds").glob("*.jsonl"))
+            self.assertEqual(md_archive.validate_feed_index(index_path), [])
+            header, records = md_archive.read_feed_index(index_path)
+            self.assertEqual(header["title"], "Example Feed")
+            self.assertEqual(
+                sorted(r["guid"] for r in records if r.get("kind") == "article"),
+                ["g1", "g2"],
+            )
+            self.assertEqual(
+                [r["guid"] for r in records if r.get("kind") == "annotation"],
+                ["g2"],
+            )
+            rows = load_articles("articles2.json")
+            self.assertTrue(all(row.get("indexed") for row in rows))
+            self.assertEqual(len(list(md_archive.iter_records(archive_files[0]))), 1)
+            self.assertEqual(len(list(md_archive.iter_records(archive_files[1]))), 1)
+
+    def test_backfill_batches_feed_index_appends_per_feed(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            Path("old.json").write_text(
+                json.dumps(_legacy_articles()), encoding="utf-8"
+            )
+            with mock.patch.object(
+                md_archive,
+                "append_feed_records",
+                wraps=md_archive.append_feed_records,
+            ) as spy:
+                stats = backfill(
+                    "old.json", root=".", feeds_dir="feeds", out="articles.json"
+                )
+
+            self.assertEqual(stats["batch_appends"], 1)
+            self.assertEqual(spy.call_count, 1)
+            self.assertEqual(len(spy.call_args.args[2]), 2)
+
+    def test_backfill_repairs_headerless_index_instead_of_appending_to_it(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            legacy = _legacy_articles()
+            Path("old.json").write_text(json.dumps(legacy), encoding="utf-8")
+            feed_id = md_archive.feed_id("", "", "Example Feed")
+            feeds_dir = Path("feeds")
+            feeds_dir.mkdir()
+            index_path = feeds_dir / f"{feed_id}.jsonl"
+            existing_record = {
+                "kind": "article",
+                "v": 1,
+                "feed_id": feed_id,
+                "file": "archive/2026/05/01.md",
+                "offset": 0,
+                "length": 10,
+                "body_offset": 30,
+                "body_len": 5,
+                "sha256": "x" * 64,
+                "guid": "g1",
+                "link": legacy[0]["link"],
+                "title": "A",
+                "author": "",
+                "published": "",
+            }
+            index_path.write_text(
+                json.dumps(existing_record, separators=(",", ":")) + "\n",
+                encoding="utf-8",
+            )
+
+            stats = backfill(
+                "old.json", root=".", feeds_dir="feeds", out="articles.json"
+            )
+
+            self.assertEqual(stats["archived"], 1)
+            self.assertEqual(stats["skipped_existing"], 1)
+            self.assertEqual(md_archive.validate_feed_index(index_path), [])
+            header, records = md_archive.read_feed_index(index_path)
+            self.assertEqual(header["kind"], "feed")
+            self.assertEqual(header["feed_id"], feed_id)
+            articles = [r for r in records if r.get("kind") == "article"]
+            self.assertEqual(sorted(r["guid"] for r in articles), ["g1", "g2"])
+
+    def test_backfill_duplicate_feed_titles_use_site_and_feed_id_matching(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            Path("feeds.toml").write_text(
+                "\n".join(
+                    [
+                        '[[category]]',
+                        'name = "Dup"',
+                        '[[category.feed]]',
+                        'title = "Dup"',
+                        'url = "https://one.example/feed.xml"',
+                        'site = "https://one.example"',
+                        '[[category.feed]]',
+                        'title = "Dup"',
+                        'url = "https://two.example/feed.xml"',
+                        'site = "https://two.example"',
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            one_id = md_archive.feed_id(
+                "https://one.example/feed.xml", "https://one.example", "Dup"
+            )
+            two_id = md_archive.feed_id(
+                "https://two.example/feed.xml", "https://two.example", "Dup"
+            )
+            articles = [
+                {
+                    "guid": "g1",
+                    "link": "https://two.example/a",
+                    "title": "A",
+                    "feed_title": "Dup",
+                    "site_url": "https://two.example/",
+                    "content": "<p>one</p>",
+                },
+                {
+                    "guid": "g2",
+                    "link": "https://two.example/b",
+                    "title": "B",
+                    "feed_title": "Dup",
+                    "feed_id": two_id,
+                    "content": "<p>two</p>",
+                },
+                {
+                    "guid": "g3",
+                    "link": "https://unknown.example/c",
+                    "title": "C",
+                    "feed_title": "Dup",
+                    "content": "<p>ambiguous</p>",
+                },
+            ]
+            Path("old.json").write_text(json.dumps(articles), encoding="utf-8")
+
+            backfill("old.json", root=".", feeds_dir="feeds", out="articles.json")
+
+            rows = {row["guid"]: row for row in load_articles("articles.json")}
+            self.assertEqual(rows["g1"]["feed_id"], two_id)
+            self.assertEqual(rows["g1"]["feed_url"], "https://two.example/feed.xml")
+            self.assertEqual(rows["g2"]["feed_id"], two_id)
+            self.assertEqual(rows["g2"]["feed_url"], "https://two.example/feed.xml")
+            self.assertEqual(rows["g3"]["feed_id"], md_archive.feed_id("", "", "Dup"))
+            self.assertNotEqual(rows["g3"]["feed_id"], one_id)
+            self.assertFalse((Path("feeds") / f"{one_id}.jsonl").exists())
+            header, _records = md_archive.read_feed_index(
+                Path("feeds") / f"{two_id}.jsonl"
+            )
+            self.assertEqual(header["feed_url"], "https://two.example/feed.xml")
+
+    def test_backfill_writes_missing_annotation_for_existing_indexed_article(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            Path("old.json").write_text(
+                json.dumps(_legacy_articles()), encoding="utf-8"
+            )
+            backfill("old.json", root=".", feeds_dir="feeds", out="articles.json")
+            index_path = next(Path("feeds").glob("*.jsonl"))
+            lines = index_path.read_text(encoding="utf-8").splitlines()
+            kept = [
+                line
+                for line in lines
+                if json.loads(line).get("kind") != "annotation"
+            ]
+            index_path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+            archive_sizes = {
+                path: path.stat().st_size
+                for path in Path("archive").rglob("*.md")
+            }
+
+            stats = backfill(
+                "old.json", root=".", feeds_dir="feeds", out="articles.json"
+            )
+            self.assertEqual(stats["archived"], 0)
+            self.assertEqual(stats["annotations"], 1)
+            _header, records = md_archive.read_feed_index(index_path)
+            annotations = [r for r in records if r.get("kind") == "annotation"]
+            self.assertEqual(len(annotations), 1)
+            self.assertEqual(annotations[0]["guid"], "g2")
+            self.assertEqual(annotations[0]["link"], "https://example.com/b")
+            for path, size in archive_sizes.items():
+                self.assertEqual(path.stat().st_size, size)
+
+            before = index_path.read_bytes()
+            again = backfill(
+                "old.json", root=".", feeds_dir="feeds", out="articles.json"
+            )
+            self.assertEqual(again["annotations"], 0)
+            self.assertEqual(index_path.read_bytes(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

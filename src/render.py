@@ -23,11 +23,14 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import os
 import re
+import shutil
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 import bleach
 import markdown
@@ -51,7 +54,8 @@ _ABSOLUTE_URL_SCHEMES = ("http", "https")
 _SCRIPT_BLOCK_RE = re.compile(
     r"<\s*(script|style)\b[^>]*>.*?<\s*/\s*\1\s*>", re.IGNORECASE | re.DOTALL
 )
-_TAG_RE = re.compile(r"<[^>]*>")
+_TAG_RE = re.compile(r"<!--.*?-->|<\s*/?\s*[A-Za-z!][^>]*>", re.DOTALL)
+_WHITESPACE_RE = re.compile(r"\s+")
 
 CSS = """\
 :root {
@@ -236,10 +240,14 @@ FEED_JS = """\
   };
   const dailyHref = (item) => {
     const archive = item._archive || {};
-    const match = /^archive\\/(\\d{4})\\/(\\d{2})\\/(\\d{2})\\.md$/.exec(text(archive.file));
-    if (!match) return "";
-    const anchor = encodeURIComponent(text(item.id));
-    return `../${match[1]}/${match[2]}/${match[3]}.html#${anchor}`;
+    const file = text(archive.file).replace(/\\\\/g, "/");
+    const match = /(?:^|\\/)(\\d{4})\\/(\\d{2})\\/(\\d{2})\\.md$/.exec(file);
+    if (match) {
+      const anchor = encodeURIComponent(text(item.id));
+      return `../${match[1]}/${match[2]}/${match[3]}.html#${anchor}`;
+    }
+    const fallback = text(item._daily_url);
+    return fallback.startsWith("../") ? fallback : "";
   };
   const toHex = (buffer) =>
     Array.from(new Uint8Array(buffer))
@@ -249,13 +257,20 @@ FEED_JS = """\
     if (!window.crypto || !crypto.subtle) return "";
     return toHex(await crypto.subtle.digest("SHA-256", bytes));
   };
+  const fetchFull = async (url) => {
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    return new Uint8Array(await response.arrayBuffer());
+  };
   const fetchBytes = async (url, offset, length) => {
     let response = await fetch(url, {
       headers: { Range: `bytes=${offset}-${offset + length - 1}` },
     });
-    if (response.status === 416) response = await fetch(url);
-    if (!response.ok && response.status !== 206) {
-      throw new Error(`HTTP ${response.status}`);
+    if (response.status === 416) {
+      // Unsatisfiable Range: fetch the whole file once and reuse that response.
+      response = await fetch(url);
     }
     if (response.status === 206) {
       const contentRange = response.headers.get("Content-Range") || "";
@@ -264,12 +279,19 @@ FEED_JS = """\
       }
       const bytes = new Uint8Array(await response.arrayBuffer());
       if (bytes.byteLength === length) return bytes;
+      const full = await fetchFull(url);
+      return full.slice(offset, offset + length);
     }
-    const full = new Uint8Array(await (await fetch(url)).arrayBuffer());
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    // A 200 response (server ignored Range, or fallback after 416) already
+    // carries the whole file: slice it instead of downloading it again.
+    const full = new Uint8Array(await response.arrayBuffer());
     return full.slice(offset, offset + length);
   };
   const fetchFullSlice = async (url, offset, length) => {
-    const full = new Uint8Array(await (await fetch(url)).arrayBuffer());
+    const full = await fetchFull(url);
     return full.slice(offset, offset + length);
   };
   const loadBody = async (entry) => {
@@ -450,9 +472,12 @@ def _attr(value) -> str:
 
 def _plain_text(value) -> str:
     """Return plain text for JSON Feed fields (never raw HTML markup)."""
-    text = _SCRIPT_BLOCK_RE.sub("", _text(value))
+    # Unescape first: an entity-encoded ``&lt;script&gt;`` must be recognised
+    # as markup and removed, not passed through as literal tags.
+    text = html.unescape(_text(value))
+    text = _SCRIPT_BLOCK_RE.sub("", text)
     text = _TAG_RE.sub("", text)
-    return html.unescape(text).strip()
+    return _WHITESPACE_RE.sub(" ", text).strip()
 
 
 def _parse_dt(value) -> datetime | None:
@@ -531,6 +556,22 @@ def _daily_path(day: str) -> str:
     return f"{day[0:4]}/{day[5:7]}/{day[8:10]}.html"
 
 
+def _canonical_file(value) -> str:
+    """Normalise a daily archive path to the published site archive path.
+
+    Feed records and annotations may spell the path with or without the
+    ``archive/`` prefix (or another root name); matching and fetching always
+    use the site copy at ``archive/YYYY/MM/DD.md``.
+    """
+    text = _text(value).replace("\\", "/").strip()
+    while text.startswith("./"):
+        text = text[2:]
+    day = _day_from_file(text)
+    if day:
+        return f"archive/{day[0:4]}/{day[5:7]}/{day[8:10]}.md"
+    return text
+
+
 def _record_guid(record: dict) -> str:
     """Return the GUID from a feed-index or daily-archive record."""
     guid = _text(record.get("guid")).strip()
@@ -539,6 +580,20 @@ def _record_guid(record: dict) -> str:
         if isinstance(meta, dict):
             guid = _text(meta.get("guid")).strip()
     return guid
+
+
+def _record_feed_id(record: dict, default: str = "") -> str:
+    """Return the feed identifier from a feed-index or daily-archive record."""
+    feed_id = _text(record.get("feed_id")).strip()
+    if not feed_id:
+        meta = record.get("meta")
+        if isinstance(meta, dict):
+            feed_id = _text(meta.get("feed_id")).strip()
+    return feed_id or _text(default).strip()
+
+
+def _valid_offset(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def _anchor_id(record: dict, fallback: str = "") -> str:
@@ -592,14 +647,60 @@ def _article_records(feed: FeedIndex) -> list[dict]:
     return sorted(records, key=_sort_key, reverse=True)
 
 
-def _latest_annotations(records: list[dict]) -> dict[str, dict]:
-    """Return the newest annotation per guid (later record wins on a tie)."""
-    latest: dict[str, tuple[tuple, dict]] = {}
+def _annotation_identity(record: dict, feed_id: str) -> tuple | None:
+    """Return the feed-scoped identity for an annotation record.
+
+    Annotations with a GUID match by ``(feed_id, guid)``. Guidless
+    annotations match by ``(feed_id, file, offset)`` and fall back to
+    ``(feed_id, file)`` when no offset is available.
+    """
+    guid = _record_guid(record)
+    if guid:
+        return ("guid", feed_id, guid)
+    file = _canonical_file(record.get("file"))
+    if not file:
+        return None
+    offset = record.get("offset")
+    if _valid_offset(offset):
+        return ("file_offset", feed_id, file, offset)
+    return ("file", feed_id, file)
+
+
+def _record_annotation_identities(record: dict, feed_id: str) -> list[tuple]:
+    """Return identities an article can use to find its annotation."""
+    identities: list[tuple] = []
+    guid = _record_guid(record)
+    if guid:
+        identities.append(("guid", feed_id, guid))
+    file = _canonical_file(record.get("file"))
+    if file:
+        offset = record.get("offset")
+        if _valid_offset(offset):
+            identities.append(("file_offset", feed_id, file, offset))
+        identities.append(("file", feed_id, file))
+    return identities
+
+
+def _annotation_rank(record: dict) -> tuple:
+    classified = _parse_dt(record.get("classified_at"))
+    return (1 if classified else 0, classified.timestamp() if classified else 0.0)
+
+
+def _latest_annotations(
+    records: list[dict], feed_id: str = ""
+) -> dict[tuple, dict]:
+    """Return the newest annotation per feed-scoped identity.
+
+    Later records win on a timestamp tie. Both guid and guidless annotations
+    are indexed; the caller normally passes the owning feed's ``feed_id``.
+    """
+    latest: dict[tuple, tuple[tuple, dict]] = {}
     for index, record in enumerate(records):
         if _text(record.get("kind")).strip() != "annotation":
             continue
-        guid = _text(record.get("guid")).strip()
-        if not guid:
+        record_feed_id = feed_id or _record_feed_id(record)
+        identity = _annotation_identity(record, record_feed_id)
+        if identity is None:
             continue
         classified = _parse_dt(record.get("classified_at"))
         key = (
@@ -607,10 +708,27 @@ def _latest_annotations(records: list[dict]) -> dict[str, dict]:
             classified.timestamp() if classified else 0.0,
             index,
         )
-        previous = latest.get(guid)
+        previous = latest.get(identity)
         if previous is None or key > previous[0]:
-            latest[guid] = (key, record)
-    return {guid: record for guid, (_key, record) in latest.items()}
+            latest[identity] = (key, record)
+    return {identity: record for identity, (_key, record) in latest.items()}
+
+
+def _find_annotation(
+    record: dict, feed_id: str, annotations: dict[tuple, dict]
+) -> dict | None:
+    if not annotations:
+        return None
+    matches = [
+        annotations[identity]
+        for identity in _record_annotation_identities(record, feed_id)
+        if identity in annotations
+    ]
+    if not matches:
+        return None
+    if len(matches) == 1:
+        return matches[0]
+    return max(matches, key=_annotation_rank)
 
 
 def _is_skip_category(value) -> bool:
@@ -618,20 +736,53 @@ def _is_skip_category(value) -> bool:
     return _text(value).strip().casefold() == "skip"
 
 
-def _hidden_guids(feed_indexes: list[FeedIndex]) -> set[str]:
-    """Return GUIDs whose latest annotation classifies them as ``skip``."""
-    hidden: set[str] = set()
+def _annotations_by_feed(
+    feed_indexes: list[FeedIndex],
+) -> dict[str, dict[tuple, dict]]:
+    """Return each feed's newest annotations, keyed by its scoped identities."""
+    result: dict[str, dict[tuple, dict]] = {}
     for feed in feed_indexes:
-        for guid, annotation in _latest_annotations(feed.records).items():
-            if _is_skip_category(annotation.get("category")):
-                hidden.add(guid)
+        latest = _latest_annotations(feed.records, feed.feed_id)
+        if feed.feed_id in result:
+            result[feed.feed_id].update(latest)
+        else:
+            result[feed.feed_id] = latest
+    return result
+
+
+def _hidden_guids(feed_indexes: list[FeedIndex]) -> dict[str, set[tuple]]:
+    """Return feed-scoped identities whose latest annotation is ``skip``."""
+    hidden: dict[str, set[tuple]] = {}
+    for feed_id, feed_annotations in _annotations_by_feed(feed_indexes).items():
+        identities = {
+            identity
+            for identity, annotation in feed_annotations.items()
+            if _is_skip_category(annotation.get("category"))
+        }
+        if identities:
+            hidden[feed_id] = identities
     return hidden
 
 
-def _filtered_records(records: list[dict], hidden: set[str]) -> list[dict]:
-    if not hidden:
+def _is_hidden_record(record: dict, annotations: dict[tuple, dict]) -> bool:
+    feed_id = _record_feed_id(record)
+    annotation = _find_annotation(record, feed_id, annotations)
+    return annotation is not None and _is_skip_category(annotation.get("category"))
+
+
+def _filtered_records(
+    records: list[dict], annotations_by_feed: dict[str, dict[tuple, dict]]
+) -> list[dict]:
+    if not annotations_by_feed:
         return records
-    return [record for record in records if _record_guid(record) not in hidden]
+    kept: list[dict] = []
+    for record in records:
+        feed_id = _record_feed_id(record)
+        annotations = annotations_by_feed.get(feed_id) or {}
+        if _is_hidden_record(record, annotations):
+            continue
+        kept.append(record)
+    return kept
 
 
 def _slice_archive(
@@ -719,9 +870,48 @@ def _document(title: str, body: str) -> str:
     )
 
 
-def _write(path: Path, text: str) -> None:
+def _write_bytes(path: Path, data: bytes) -> None:
+    """Atomically write bytes to ``path`` (temp file in the same directory)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8", newline="\n")
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _write(path: Path, text: str) -> None:
+    _write_bytes(path, text.encode("utf-8"))
+
+
+def _clean_site(site_dir: Path) -> None:
+    """Remove previously generated outputs without touching unrelated files."""
+    if not site_dir.is_dir():
+        return
+    for child in site_dir.iterdir():
+        try:
+            if child.is_dir() and (
+                child.name in {"feeds", "archive", "assets"}
+                or re.fullmatch(r"\d{4}", child.name)
+            ):
+                shutil.rmtree(child)
+            elif child.name == "index.html" and (
+                child.is_file() or child.is_symlink()
+            ):
+                child.unlink()
+        except OSError:
+            continue
 
 
 # ---------------------------------------------------------------------------
@@ -1074,36 +1264,57 @@ def _feed_urls(feed: FeedIndex, base_url: str = "") -> tuple[str, str]:
 
 def _build_json_feed(
     feed: FeedIndex,
-    annotations: dict[str, dict],
+    annotations: dict[tuple, dict],
     base_url: str = "",
     archive_refs: dict[tuple[str, int], dict] | None = None,
     hidden: set[str] | None = None,
 ) -> dict:
     home_page_url, feed_url = _feed_urls(feed, base_url)
-    hidden = hidden or set()
+    settings_base = _safe_url(base_url)
+    if not _is_absolute_url(settings_base):
+        settings_base = ""
+    legacy_hidden = hidden or set()
     items: list[dict] = []
     for record in _article_records(feed):
-        if _record_guid(record) in hidden:
+        annotation = _find_annotation(record, feed.feed_id, annotations) or {}
+        if annotation and _is_skip_category(annotation.get("category")):
+            continue
+        if _record_guid(record) in legacy_hidden:
             continue
         title = _plain_text(record.get("title")) or "(untitled)"
         link = _safe_url(record.get("link"))
         daily = _daily_href(record, "..")
         anchor = _anchor_id(record)
         item_id = (
-            _plain_text(anchor)
+            anchor
             or link
             or f"{_text(record.get('file'))}:{_text(record.get('offset'))}"
         )
-        annotation = annotations.get(_record_guid(record), {})
         summary = _plain_text(annotation.get("summary"))
         category = _plain_text(annotation.get("category"))
         score = annotation.get("score")
 
         item: dict = {"id": item_id, "title": title}
-        if link:
-            item["url"] = link
-        elif daily:
-            item["url"] = daily
+        # JSON Feed URLs should be absolute. Use the original link when it is
+        # already http(s); otherwise resolve it (or the daily page) against
+        # base_url when configured, and omit it when no absolute URL exists.
+        url = ""
+        if _is_absolute_url(link):
+            url = link
+        elif settings_base:
+            if link:
+                candidate = urljoin(settings_base.rstrip("/") + "/", link)
+                if _is_absolute_url(candidate):
+                    url = candidate
+            if not url:
+                day = _day_from_record(record)
+                if day:
+                    candidate = settings_base.rstrip("/") + "/" + _daily_path(day)
+                    if anchor:
+                        candidate += "#" + quote(anchor, safe="")
+                    url = candidate
+        if url:
+            item["url"] = url
         published = _parse_dt(record.get("published"))
         if published:
             item["date_published"] = _iso(published)
@@ -1121,7 +1332,7 @@ def _build_json_feed(
         # Extension fields used by the per-feed page to fetch just this body
         # with an HTTP Range request. Offsets are UTF-8 byte offsets.
         archive = {
-            "file": _text(record.get("file")),
+            "file": _canonical_file(record.get("file")),
             "offset": record.get("offset"),
             "length": record.get("length"),
             "body_offset": record.get("body_offset"),
@@ -1170,35 +1381,46 @@ def render_site(
     archive_dir = _resolve_archive(archive)
     feed_indexes = _apply_feed_config(_load_feeds(Path(feeds)), feed_config)
 
+    # Reusing an output directory must not leave stale generated pages or
+    # assets behind, while unrelated top-level files (such as health.json)
+    # stay untouched.
+    _clean_site(site_dir)
+
     feed_lookup: dict[str, tuple[str, str]] = {}
     for feed in feed_indexes:
         info = (feed.title, feed.output_id)
         feed_lookup.setdefault(feed.feed_id, info)
         feed_lookup.setdefault(feed.output_id, info)
 
-    hidden = _hidden_guids(feed_indexes)
+    # Compute each feed's newest annotations once and reuse the same map for
+    # hiding daily/feed records and for JSON Feed annotation lookups.
+    annotations_by_feed = _annotations_by_feed(feed_indexes)
     # Original (file, offset) -> offset inside the filtered Markdown copy.
     archive_refs: dict[tuple[str, int], dict] = {}
 
     days: list[tuple[str, int]] = []
     for day, path in _daily_files(archive_dir):
-        all_records = list(md_archive.iter_records(path))
-        records = _filtered_records(all_records, hidden)
+        md_rel = Path("archive") / Path(_daily_path(day)).with_suffix(".md")
+        md_key = md_rel.as_posix()
+        all_records: list[dict] = []
+        for raw_record in md_archive.iter_records(path):
+            record = dict(raw_record)
+            record["file"] = md_key
+            record["feed_id"] = _record_feed_id(record)
+            all_records.append(record)
+        records = _filtered_records(all_records, annotations_by_feed)
         _write(site_dir / _daily_path(day), _render_day(day, records, feed_lookup))
         # Publish the raw daily Markdown too: the per-feed page range-fetches
         # only the bytes needed for one article instead of embedding bodies in
         # the JSON Feed or the HTML shell. Skipped records are removed from
         # this copy, so their bodies never leak to the rendered site.
-        md_rel = Path("archive") / Path(_daily_path(day)).with_suffix(".md")
         md_target = site_dir / md_rel
-        md_target.parent.mkdir(parents=True, exist_ok=True)
         source = path.read_bytes()
         if len(records) == len(all_records):
-            md_target.write_bytes(source)
+            _write_bytes(md_target, source)
         else:
             filtered, mapping = _slice_archive(source, records)
-            md_target.write_bytes(filtered)
-            md_key = md_rel.as_posix()
+            _write_bytes(md_target, filtered)
             for offset, ref in mapping.items():
                 archive_refs[(md_key, offset)] = ref
         days.append((day, len(records)))
@@ -1206,20 +1428,18 @@ def render_site(
     _write(site_dir / "index.html", _render_index(days, feed_indexes))
 
     assets = site_dir / "assets"
-    assets.mkdir(parents=True, exist_ok=True)
-    (assets / "site.js").write_text(SITE_JS, encoding="utf-8")
+    _write(assets / "site.js", SITE_JS)
     if feed_indexes:
-        (assets / "feed.js").write_text(FEED_JS, encoding="utf-8")
+        _write(assets / "feed.js", FEED_JS)
 
     for feed in feed_indexes:
-        annotations = _latest_annotations(feed.records)
+        annotations = annotations_by_feed.get(feed.feed_id, {})
         _write(site_dir / "feeds" / f"{feed.output_id}.html", _render_feed(feed))
         feed_json = _build_json_feed(
             feed,
             annotations,
             base_url=base_url,
             archive_refs=archive_refs,
-            hidden=hidden,
         )
         _write(
             site_dir / "feeds" / f"{feed.output_id}.json",

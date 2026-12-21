@@ -86,7 +86,6 @@ jobs:
           set -euo pipefail
           rm -f .restore-data-ok .cache-restore-miss
           rm -rf .data .legacy .backfill
-          mkdir -p output
 
           validate_json() {
             python -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$1"
@@ -194,17 +193,16 @@ jobs:
               fi
 
               # Metadata is replaced by the snapshot; archive/ and feeds/ are
-              # durable append-only trees. output/ is legacy-only: it is still
-              # restored for compatibility with old snapshots, but new
-              # snapshots no longer contain it. New and legacy metadata names
-              # are both copied, and a normalisation step below writes the split
-              # files when only the legacy ones exist.
+              # durable append-only trees. New and legacy metadata names are
+              # both copied, and a normalisation step below writes the split
+              # files when only the legacy ones exist. Legacy output/ is no
+              # longer restored: it is a stale derived summary.
               for f in feed_state.json article_state.json state.json articles.json status.json; do
                 if [ -f ".data/$f" ]; then
                   cp ".data/$f" "./$f"
                 fi
               done
-              for d in archive feeds output; do
+              for d in archive feeds; do
                 if [ -d ".data/$d" ]; then
                   rm -rf "$d"
                   cp -R ".data/$d" "$d"
@@ -239,49 +237,19 @@ jobs:
                 fi
               fi
 
-              echo "Restored feed/article metadata (new or legacy names) plus archive/feeds from data branch (legacy output restored if present)"
+              echo "Restored feed/article metadata (new or legacy names) plus archive/feeds from data branch"
               rm -rf .data
             elif [ "$data_rc" -eq 2 ] || { [ "$data_rc" -eq 0 ] && [ -z "$data_heads" ]; }; then
-              # One-time migration path for the pre-ADR-016 layout. Raw
-              # articles are copied to .legacy/ only as input for src.backfill;
-              # they are never restored directly into articles.json.
-              echo "::warning::data branch not found; checking legacy gh-pages for a one-time migration"
-              site_rc=0
-              site_heads=""
-              site_heads="$(git ls-remote --exit-code --heads origin gh-pages 2>/dev/null)" || site_rc=$?
-              if [ "$site_rc" -eq 0 ] && [ -n "$site_heads" ]; then
-                if ! git fetch --depth=1 origin gh-pages; then
-                  echo "::warning::gh-pages exists but could not be fetched; starting without legacy state"
-                else
-                  if git cat-file -e "FETCH_HEAD:state.json" 2>/dev/null; then
-                    git show "FETCH_HEAD:state.json" > state.json
-                    echo "::warning::restored legacy state.json from gh-pages"
-                  fi
-                  if git cat-file -e "FETCH_HEAD:output" 2>/dev/null; then
-                    rm -rf output
-                    git archive FETCH_HEAD output | tar -x -C .
-                    echo "::warning::restored legacy output/ from gh-pages"
-                  fi
-                  mkdir -p .legacy
-                  if git cat-file -e "FETCH_HEAD:articles.json" 2>/dev/null; then
-                    git show "FETCH_HEAD:articles.json" > .legacy/articles.json
-                    echo "::warning::captured legacy articles.json for a one-time Markdown backfill"
-                  elif git cat-file -e "FETCH_HEAD:cache.json" 2>/dev/null; then
-                    git show "FETCH_HEAD:cache.json" > .legacy/articles.json
-                    echo "::warning::captured legacy cache.json for a one-time Markdown backfill"
-                  fi
-                fi
-              elif [ "$site_rc" -eq 2 ] || { [ "$site_rc" -eq 0 ] && [ -z "$site_heads" ]; }; then
-                echo "::warning::no data or gh-pages branch found; starting with empty runtime state"
-              else
-                echo "::error::could not query gh-pages for legacy migration (rc=$site_rc)"
-                exit 1
-              fi
+              echo "::warning::data branch not found; starting with empty runtime state"
             else
               echo "::error::could not query data branch (git ls-remote rc=$data_rc)"
               exit 1
             fi
           fi
+
+          # output/ is a legacy derived summary. Never restore it from an old
+          # cache/data copy; it is not part of durable runtime state.
+          rm -rf output
 
           # Never run with corrupt metadata: it would be silently treated as
           # empty and then written back over the data branch. New and legacy
@@ -444,48 +412,6 @@ jobs:
               echo "::warning::article_state.json could not be normalised for backfill; ignoring it"
             fi
           fi
-          # 2. A legacy gh-pages capture from the restore step.
-          if [ -z "$raw_source" ] && [ -f .legacy/articles.json ]; then
-            mkdir -p .backfill
-            if normalize_articles .legacy/articles.json .backfill/legacy-input.json; then
-              raw_source=.backfill/legacy-input.json
-              echo "Using legacy articles captured from gh-pages for backfill"
-            else
-              echo "::warning::legacy gh-pages articles.json is not a valid article state; ignoring it"
-            fi
-          fi
-          # 3. The data branch restored only metadata, but gh-pages may still
-          #    have a raw copy. Fetch it once, best-effort.
-          if [ -z "$raw_source" ]; then
-            site_rc=0
-            site_heads=""
-            site_heads="$(git ls-remote --exit-code --heads origin gh-pages 2>/dev/null)" || site_rc=$?
-            if [ "$site_rc" -eq 0 ] && [ -n "$site_heads" ]; then
-              if git fetch --depth=1 origin gh-pages; then
-                mkdir -p .legacy .backfill
-                for name in articles.json cache.json; do
-                  if git cat-file -e "FETCH_HEAD:$name" 2>/dev/null; then
-                    git show "FETCH_HEAD:$name" > .legacy/articles.json
-                    if normalize_articles .legacy/articles.json .backfill/legacy-input.json; then
-                      raw_source=.backfill/legacy-input.json
-                      echo "Fetched legacy $name from gh-pages for one-time backfill"
-                    else
-                      echo "::warning::legacy gh-pages $name is not a valid article state; ignoring it"
-                      rm -f .legacy/articles.json
-                    fi
-                    break
-                  fi
-                done
-              else
-                echo "::warning::gh-pages exists but could not be fetched for legacy backfill"
-              fi
-            elif [ "$site_rc" -eq 2 ] || { [ "$site_rc" -eq 0 ] && [ -z "$site_heads" ]; }; then
-              echo "No legacy gh-pages branch; nothing to backfill"
-            else
-              echo "::warning::could not query gh-pages for legacy backfill (rc=$site_rc)"
-            fi
-          fi
-
           if [ -n "$raw_source" ]; then
             # Feed indexes are derived data. If the Markdown archive is
             # missing, existing indexes may point at dead offsets; drop them
@@ -681,13 +607,7 @@ jobs:
           indexes = sorted(Path("feeds").glob("*.jsonl")) if Path("feeds").is_dir() else []
           errors = []
           for path in indexes:
-              try:
-                  header, _records = md_archive.read_feed_index(path)
-              except (OSError, ValueError) as exc:
-                  errors.append(f"{path}: {exc}")
-                  continue
-              if not header or header.get("kind") != "feed":
-                  errors.append(f"{path}: missing feed header")
+              errors.extend(md_archive.validate_feed_index(path))
           # Defense in depth: validate the archive through the module directly
           # as well, so a missing/broken CLI cannot silently skip the check.
           errors.extend(md_archive.validate_archive("archive"))
@@ -728,12 +648,24 @@ jobs:
           python -m src.render --site _site --archive archive --feeds feeds
           --base-url "${{ vars.PAGES_BASE_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}"
 
+      # Run the contract check before publishing health so health.json
+      # reflects the final check/violations. continue-on-error keeps the
+      # publication of already-valid content unblocked; the final step fails
+      # the job after deploy if the contract was violated.
+      - name: Verify runtime contract
+        id: contract-check
+        if: always()
+        continue-on-error: true
+        run: python -m src.main --check
+
       # status.json is a derived counts/warnings report with no secrets. Publish
       # it alongside the site so operators can inspect run health over HTTPS.
       - name: Publish derived health document
+        if: always()
         run: |
           set -euo pipefail
           if [ -f status.json ]; then
+            mkdir -p _site
             cp status.json _site/health.json
             echo "Published _site/health.json"
           else
@@ -748,11 +680,11 @@ jobs:
       - name: Deploy to GitHub Pages
         uses: actions/deploy-pages@v5
 
-      # Run after deploy so a backlog/freshness contract breach alerts the
-      # maintainer without blocking publication of already-valid content.
-      - name: Verify runtime contract
-        if: always()
-        run: python -m src.main --check
+      - name: Fail on runtime contract violation
+        if: always() && steps.contract-check.outcome == 'failure'
+        run: |
+          echo "::error::runtime contract check failed; see Verify runtime contract step"
+          exit 1
 
       # Stage a validated copy for the immutable Actions cache. Missing or
       # corrupt runtime files are skipped with a warning: a partial cache must
@@ -780,10 +712,6 @@ jobs:
           fi
           if [ ! -f feed_state.json ] || [ ! -f article_state.json ]; then
             echo "::warning::feed_state.json or article_state.json is missing; skipping cache save"
-            exit 0
-          fi
-          if [ ! -f output/index.md ]; then
-            echo "::warning::output/index.md is missing; skipping cache save"
             exit 0
           fi
           for f in feed_state.json article_state.json; do
@@ -817,13 +745,10 @@ jobs:
 
           indexes = sorted(Path("feeds").glob("*.jsonl")) if Path("feeds").is_dir() else []
           for path in indexes:
-              try:
-                  header, _records = md_archive.read_feed_index(path)
-              except (OSError, ValueError) as exc:
-                  print(f"::warning::invalid feed index {path}: {exc}")
-                  sys.exit(1)
-              if not header or header.get("kind") != "feed":
-                  print(f"::warning::invalid feed index {path}: missing feed header")
+              idx_errors = md_archive.validate_feed_index(path)
+              if idx_errors:
+                  for err in idx_errors:
+                      print(f"::warning::invalid feed index: {err}")
                   sys.exit(1)
           archive_errors = md_archive.validate_archive("archive")
           if archive_errors:
@@ -877,7 +802,6 @@ jobs:
           # status.json is a derived report only; it is intentionally not
           # cached so a stale status can never be treated as durable state.
           cp feed_state.json article_state.json .runtime/
-          cp -R output .runtime/output
           cp -R archive .runtime/archive
           cp -R feeds .runtime/feeds
 
@@ -1144,12 +1068,9 @@ jobs:
           daily = list((root / "archive").rglob("*.md")) if archive_dir.exists() else []
           indexes = list((root / "feeds").glob("*.jsonl")) if (root / "feeds").is_dir() else []
           for path in indexes:
-              try:
-                  header, _records = md_archive.read_feed_index(path)
-              except (OSError, ValueError) as exc:
-                  sys.exit(f"invalid feed index {path}: {exc}")
-              if not header or header.get("kind") != "feed":
-                  sys.exit(f"invalid feed index {path}: missing feed header")
+              idx_errors = md_archive.validate_feed_index(path)
+              if idx_errors:
+                  sys.exit("invalid feed index: " + "; ".join(idx_errors))
           if daily and not indexes:
               sys.exit("archive contains articles but feeds/ has no indexes")
           if indexes and not daily:

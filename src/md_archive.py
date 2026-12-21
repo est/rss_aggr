@@ -351,22 +351,58 @@ def read_record(
     return _parse_record(data, offset, length)
 
 
+def _incomplete_record_span(data: bytes, offset: int) -> tuple[int, int] | None:
+    """Return the declared byte span of a truncated record starting at ``offset``.
+
+    This is used to ignore MAGIC markers that appear inside the body of an
+    interrupted trailing record: such embedded bytes are article content, not
+    a record boundary after mid-file corruption.
+    """
+    if not data.startswith(MAGIC, offset):
+        return None
+    cursor = offset + len(MAGIC)
+    newline = data.find(b"\n", cursor)
+    if newline < 0:
+        return None
+    try:
+        meta = json.loads(data[cursor:newline].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return None
+    if not isinstance(meta, dict):
+        return None
+    body_len = meta.get("body_len")
+    if not isinstance(body_len, int) or isinstance(body_len, bool) or body_len < 0:
+        return None
+    header_end = newline + 1
+    if data[header_end : header_end + len(JSON_END)] != JSON_END:
+        return None
+    body_start = header_end + len(JSON_END)
+    body_end = body_start + body_len
+    return offset, body_end + 1 + len(TRAILER)
+
+
 def _has_valid_record_after(path: Path, offset: int) -> bool:
-    """Return True when a parseable record starts after ``offset``.
+    """Return True when a genuinely valid record starts after ``offset``.
 
     Used to distinguish a recoverable partial tail from mid-file corruption.
+    Candidates are parsed with the full framing/body/checksum checks and must
+    not merely be MAGIC bytes embedded inside the failing record's body.
     """
     try:
         data = path.read_bytes()
     except OSError:
         return False
+    span = _incomplete_record_span(data, offset)
     cursor = data.find(MAGIC, max(0, offset + 1))
     while cursor >= 0:
-        try:
-            _parse_record(data[cursor:], cursor, None)
-            return True
-        except ValueError:
-            cursor = data.find(MAGIC, cursor + 1)
+        inside_failed_record = bool(span and span[0] < cursor < span[1])
+        if not inside_failed_record:
+            try:
+                _parse_record(data[cursor:], cursor, None)
+                return True
+            except ValueError:
+                pass
+        cursor = data.find(MAGIC, cursor + 1)
     return False
 
 
@@ -433,15 +469,15 @@ def append_articles(
             repair_tail(path)
         with path.open("ab") as handle:
             with _locked(handle):
+                handle.seek(0, os.SEEK_END)
+                offset = handle.tell()
                 for position, meta, body in groups[path]:
                     header_meta, record, body_offset, body_len = _build_record(
                         meta, body
                     )
-                    handle.seek(0, os.SEEK_END)
-                    offset = handle.tell()
                     handle.write(record)
-                    handle.flush()
-                    os.fsync(handle.fileno())
+                    record_offset = offset
+                    offset += len(record)
 
                     # Keep the index deliberately small; feed-level fields are
                     # in the first JSONL line, and body integrity is also
@@ -451,9 +487,9 @@ def append_articles(
                         "v": 1,
                         "feed_id": header_meta["feed_id"],
                         "file": _file_relpath(path, archive_dir),
-                        "offset": offset,
+                        "offset": record_offset,
                         "length": len(record),
-                        "body_offset": offset + body_offset,
+                        "body_offset": record_offset + body_offset,
                         "body_len": body_len,
                         "sha256": header_meta["body_sha256"],
                         "guid": header_meta["guid"],
@@ -463,6 +499,11 @@ def append_articles(
                         "published": header_meta["published"],
                     }
                     results[position] = index_record
+                # One fsync (and one flush) per daily file batch instead of
+                # one per article; an interrupted tail is still repaired by
+                # repair_tail before the next append.
+                handle.flush()
+                os.fsync(handle.fileno())
 
     return [record for record in results if record is not None]
 
@@ -545,25 +586,31 @@ def _article_keys(record: dict) -> list[str]:
 
 
 def _parse_jsonl_lines(raw: bytes | str) -> list[dict]:
-    """Parse complete JSONL objects, ignoring blank and partial/corrupt lines."""
+    """Parse JSONL objects, raising ``ValueError`` on corrupt records.
+
+    Blank lines are ignored, but a non-blank line that is not a JSON object is
+    corruption and must not be silently dropped. Callers that tolerate an
+    interrupted trailing append first strip it with :func:`_truncate_partial_line`.
+    """
     if isinstance(raw, bytes):
         try:
             text = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            text = raw.decode("utf-8", errors="replace")
+        except UnicodeDecodeError as exc:
+            raise ValueError("feed index is not valid UTF-8") from exc
     else:
         text = raw
     records: list[dict] = []
-    for line in text.splitlines():
+    for lineno, line in enumerate(text.splitlines(), 1):
         line = line.strip()
         if not line:
             continue
         try:
             record = json.loads(line)
-        except (json.JSONDecodeError, ValueError, TypeError):
-            continue
-        if isinstance(record, dict):
-            records.append(record)
+        except (json.JSONDecodeError, ValueError, TypeError) as exc:
+            raise ValueError(f"line {lineno}: invalid JSON: {exc}") from exc
+        if not isinstance(record, dict):
+            raise ValueError(f"line {lineno}: record is not a JSON object")
+        records.append(record)
     return records
 
 
@@ -637,16 +684,75 @@ def _append_feed_lines(
             os.fsync(handle.fileno())
 
 
+def append_feed_records(
+    feeds_dir: str | os.PathLike, feed_meta: dict, records: Iterable[dict]
+) -> None:
+    """Append article index records in one batch (one parse/flush/fsync).
+
+    All records are normalized as ``kind="article", v=1`` under the feed's
+    identifier and deduped by guid/canonical link against the existing index
+    and earlier records in the same batch. The header is created once and
+    annotations already in the file are preserved.
+    """
+    batch = [record for record in (records or []) if isinstance(record, dict)]
+    if not batch:
+        return
+    identifier = _feed_identifier(feed_meta, batch[0])
+    normalized: list[dict] = []
+    for index_record in batch:
+        record = dict(index_record)
+        record["v"] = 1
+        record["kind"] = "article"
+        record["feed_id"] = identifier
+        normalized.append(record)
+    _append_feed_lines(feeds_dir, feed_meta, normalized, dedup=True)
+
+
 def append_feed_record(
     feeds_dir: str | os.PathLike, feed_meta: dict, index_record: dict
 ) -> None:
     """Append one article index record, deduped by guid/canonical link."""
-    record = dict(index_record or {})
-    identifier = _feed_identifier(feed_meta, record)
-    record["v"] = 1
-    record["kind"] = "article"
-    record["feed_id"] = identifier
-    _append_feed_lines(feeds_dir, feed_meta, [record], dedup=True)
+    append_feed_records(feeds_dir, feed_meta, [index_record])
+
+
+def _lookup_article_link(
+    feeds_dir: str | os.PathLike,
+    feed_meta: dict,
+    guid: str,
+    file: str,
+    offset,
+) -> str:
+    """Best-effort link lookup for an annotation from the existing index."""
+    identifier = _feed_identifier(feed_meta)
+    path = Path(feeds_dir) / f"{identifier}.jsonl"
+    try:
+        _header, records = read_feed_index(path)
+    except (OSError, ValueError):
+        return ""
+    fallback = ""
+    for record in records:
+        if record.get("kind", "article") != "article":
+            continue
+        link = _text(record.get("link")).strip()
+        if not link:
+            continue
+        if guid and _text(record.get("guid")).strip() == guid:
+            if (
+                (not file or _text(record.get("file")) == file)
+                and (offset is None or record.get("offset") == offset)
+            ):
+                return link
+            if not fallback:
+                fallback = link
+        elif (
+            not guid
+            and file
+            and _text(record.get("file")) == file
+            and offset is not None
+            and record.get("offset") == offset
+        ):
+            return link
+    return fallback
 
 
 def append_feed_annotation(
@@ -654,12 +760,19 @@ def append_feed_annotation(
 ) -> None:
     """Append an annotation record (append-only; latest wins, no dedup)."""
     source = annotation or {}
+    guid = _text(source.get("guid"))
+    file = _text(source.get("file"))
+    offset = source.get("offset")
+    link = _text(source.get("link")).strip()
+    if not link:
+        link = _lookup_article_link(feeds_dir, feed_meta, guid, file, offset)
     record = {
         "v": 1,
         "kind": "annotation",
-        "guid": _text(source.get("guid")),
-        "file": _text(source.get("file")),
-        "offset": source.get("offset"),
+        "guid": guid,
+        "link": link,
+        "file": file,
+        "offset": offset,
         "category": _text(source.get("category")),
         "summary": _text(source.get("summary")),
         "score": source.get("score"),
@@ -669,7 +782,12 @@ def append_feed_annotation(
 
 
 def read_feed_index(path: str | os.PathLike) -> tuple[dict, list[dict]]:
-    """Return ``(feed_header, article+annotation records)``, ignoring junk."""
+    """Return ``(feed_header, article+annotation records)``.
+
+    A malformed non-blank JSONL line raises ``ValueError`` instead of being
+    silently ignored; a trailing line without a final newline is still treated
+    as an interrupted append and dropped.
+    """
     target = Path(path)
     if not target.exists():
         return {}, []
@@ -679,7 +797,10 @@ def read_feed_index(path: str | os.PathLike) -> tuple[dict, list[dict]]:
         return {}, []
     # A line without its trailing newline is an interrupted append.
     raw = _truncate_partial_line(raw)
-    records = _parse_jsonl_lines(raw)
+    try:
+        records = _parse_jsonl_lines(raw)
+    except ValueError as exc:
+        raise ValueError(f"{target}: {exc}") from exc
     if not records:
         return {}, []
     header = records[0]
@@ -740,7 +861,12 @@ def _archive_files(archive_root: str | os.PathLike) -> list[Path]:
 def rebuild_indexes(
     archive_root: str | os.PathLike, feeds_dir: str | os.PathLike
 ) -> dict:
-    """Rebuild feed indexes from daily archive files (annotations are lost)."""
+    """Rebuild feed indexes from daily archive files (annotations are lost).
+
+    Stale ``feeds/*.jsonl`` files that are valid feed indexes but were not
+    regenerated by this rebuild are removed; unrelated ``*.jsonl`` files are
+    left alone. Returns ``removed`` as the count of deleted stale indexes.
+    """
     archive_dir = _resolve_archive_root(archive_root)
     files = _archive_files(archive_dir)
 
@@ -801,6 +927,7 @@ def rebuild_indexes(
             )
 
     written = 0
+    regenerated = {f"{identifier}.jsonl" for identifier in grouped}
     for identifier in sorted(grouped):
         group = grouped[identifier]
         header_meta = dict(group["meta"])
@@ -813,12 +940,32 @@ def rebuild_indexes(
         _atomic_write_jsonl(feeds_path / f"{identifier}.jsonl", records)
         written += len(group["articles"])
 
+    removed = 0
+    if feeds_path.exists():
+        for old_path in sorted(feeds_path.glob("*.jsonl")):
+            if old_path.name in regenerated:
+                continue
+            try:
+                old_header, _old_records = read_feed_index(old_path)
+            except (OSError, ValueError):
+                # Not a valid feed index (or corrupt): keep it rather than
+                # deleting something we cannot identify as a stale index.
+                continue
+            if old_header.get("kind") != "feed":
+                continue
+            try:
+                old_path.unlink()
+            except OSError:
+                continue
+            removed += 1
+
     return {
         "feeds": len(grouped),
         "articles": written,
         "files": len(files),
         "duplicates": duplicates,
         "annotations_dropped": annotations_dropped,
+        "removed": removed,
     }
 
 
@@ -851,8 +998,9 @@ def _repair_feed_meta(meta: dict) -> dict:
 def _read_index_state(path: Path) -> tuple[dict | None, list[dict]]:
     """Return ``(feed_header_or_None, records)`` even for a headerless index.
 
-    ``records`` excludes the header when one is present. Junk/partial lines are
-    ignored, matching :func:`read_feed_index`.
+    ``records`` excludes the header when one is present. A trailing partial
+    line is tolerated like :func:`read_feed_index`, but malformed JSONL lines
+    raise ``ValueError`` so repair never appends onto corrupt data.
     """
     if not path.exists():
         return None, []
@@ -860,7 +1008,10 @@ def _read_index_state(path: Path) -> tuple[dict | None, list[dict]]:
         raw = path.read_bytes()
     except OSError:
         return None, []
-    records = _parse_jsonl_lines(_truncate_partial_line(raw))
+    try:
+        records = _parse_jsonl_lines(_truncate_partial_line(raw))
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
     if not records:
         return None, []
     if records[0].get("kind") == "feed":
@@ -888,6 +1039,23 @@ def _repair_index_header(
     header = _feed_header(header_meta, identifier)
     _atomic_write_jsonl(path, [header, *records])
     return header
+
+
+def repair_feed_index_header(path: str | os.PathLike, feed_meta: dict) -> bool:
+    """Ensure an existing headerless feed index gets its feed header.
+
+    Repairs the file in the same way as :func:`repair_indexes` (atomically
+    prepend a header while preserving all existing records/annotations).
+    Returns True when a header was added. Raises ``ValueError`` on corrupt
+    JSONL content instead of silently appending to it.
+    """
+    target = Path(path)
+    header, records = _read_index_state(target)
+    if header is not None or not records:
+        return False
+    identifier = _feed_identifier(feed_meta, records[0])
+    _repair_index_header(target, identifier, feed_meta, records)
+    return True
 
 
 def repair_indexes(
@@ -1027,6 +1195,8 @@ def reconcile_indexes(
         annotations: list[dict] = []
         kept_guids: set[str] = set()
         kept_links: set[str] = set()
+        kept_pairs: set[tuple[str, int]] = set()
+        kept_files: set[str] = set()
 
         for record in records:
             kind = record.get("kind", "article")
@@ -1055,6 +1225,8 @@ def reconcile_indexes(
                     continue
                 kept_articles.append(record)
                 stats["articles"] += 1
+                kept_files.add(file)
+                kept_pairs.add((file, offset))
                 guid = _text(record.get("guid")).strip()
                 if guid:
                     kept_guids.add(guid)
@@ -1069,23 +1241,41 @@ def reconcile_indexes(
             guid = _text(annotation.get("guid")).strip()
             file = _text(annotation.get("file")).strip()
             link = _text(annotation.get("link")).strip()
+            offset = annotation.get("offset")
+            has_offset = isinstance(offset, int) and not isinstance(offset, bool)
             if guid and guid not in kept_guids:
                 stats["dropped_annotations"] += 1
                 continue
             if link and (canonical_url(link) or link) not in kept_links:
                 stats["dropped_annotations"] += 1
                 continue
-            if not guid and not link and file and not any(
-                _text(a.get("file")) == file for a in kept_articles
-            ):
-                stats["dropped_annotations"] += 1
-                continue
+            if not guid and not link:
+                # Guidless annotations rely on their archive location.
+                if file and has_offset:
+                    if (file, offset) not in kept_pairs:
+                        stats["dropped_annotations"] += 1
+                        continue
+                elif file:
+                    if file not in kept_files:
+                        stats["dropped_annotations"] += 1
+                        continue
+                else:
+                    # No guid, link or file: unidentifiable orphan.
+                    stats["dropped_annotations"] += 1
+                    continue
             kept_annotations.append(annotation)
             stats["annotations"] += 1
 
-        _atomic_write_jsonl(
-            index_path, [_feed_header_from(header), *kept_articles, *kept_annotations]
+        new_records = [_feed_header_from(header), *kept_articles, *kept_annotations]
+        expected = "".join(_json_line(item) + "\n" for item in new_records).encode(
+            "utf-8"
         )
+        try:
+            current = index_path.read_bytes()
+        except OSError:
+            current = None
+        if current != expected:
+            _atomic_write_jsonl(index_path, new_records)
     return stats
 
 
@@ -1098,6 +1288,72 @@ def _feed_header_from(header: dict) -> dict:
         "site_url": _text(header.get("site_url")),
         "title": _text(header.get("title")),
     }
+
+
+def validate_feed_index(path: str | os.PathLike) -> list[str]:
+    """Return strict validation errors for one per-feed JSONL index file."""
+    target = Path(path)
+    errors: list[str] = []
+    try:
+        raw = target.read_bytes()
+    except OSError as exc:
+        return [f"{target}: cannot read: {exc}"]
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        return [f"{target}: invalid UTF-8: {exc}"]
+
+    parsed: list[tuple[int, dict]] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            record = json.loads(stripped)
+        except (json.JSONDecodeError, ValueError, TypeError) as exc:
+            errors.append(f"{target}:{lineno}: invalid JSON: {exc}")
+            continue
+        if not isinstance(record, dict):
+            errors.append(f"{target}:{lineno}: record is not a JSON object")
+            continue
+        parsed.append((lineno, record))
+
+    if not parsed:
+        if not errors:
+            errors.append(f"{target}: empty feed index")
+        return errors
+
+    first_line, header = parsed[0]
+    if header.get("kind") != "feed":
+        errors.append(f"{target}:{first_line}: first record is not a feed header")
+    if not _text(header.get("feed_id")).strip():
+        errors.append(f"{target}:{first_line}: feed header missing feed_id")
+
+    for lineno, record in parsed[1:]:
+        kind = record.get("kind", "article")
+        if kind == "feed":
+            errors.append(f"{target}:{lineno}: unexpected feed header")
+        elif kind == "article":
+            for field in ("offset", "body_offset", "body_len"):
+                value = record.get(field)
+                if (
+                    not isinstance(value, int)
+                    or isinstance(value, bool)
+                    or value < 0
+                ):
+                    errors.append(
+                        f"{target}:{lineno}: article {field} is not a non-negative int"
+                    )
+            length = record.get("length")
+            if not isinstance(length, int) or isinstance(length, bool) or length <= 0:
+                errors.append(
+                    f"{target}:{lineno}: article length is not a positive int"
+                )
+            if not _text(record.get("file")).strip():
+                errors.append(f"{target}:{lineno}: article missing file")
+        elif kind != "annotation":
+            errors.append(f"{target}:{lineno}: unsupported record kind {kind!r}")
+    return errors
 
 
 def validate_archive(archive_root: str | os.PathLike) -> list[str]:

@@ -3,12 +3,15 @@ import re
 
 import pytest
 
+from src import md_archive
 from src.md_archive import (
+    JSON_END,
     MAGIC,
     TRAILER,
     append_articles,
     append_feed_annotation,
     append_feed_record,
+    append_feed_records,
     feed_id,
     feed_meta_from_meta,
     iter_records,
@@ -16,9 +19,11 @@ from src.md_archive import (
     read_record,
     rebuild_indexes,
     reconcile_indexes,
+    repair_feed_index_header,
     repair_indexes,
     repair_tail,
     validate_archive,
+    validate_feed_index,
 )
 
 
@@ -293,6 +298,7 @@ def test_rebuild_indexes_recovers_feed_files_from_daily_archives(tmp_path):
         "files": 2,
         "duplicates": 0,
         "annotations_dropped": 1,
+        "removed": 0,
     }
     header, rebuilt = read_feed_index(feeds_dir / "feed-1.jsonl")
     assert header["feed_id"] == "feed-1"
@@ -592,3 +598,217 @@ def test_repair_indexes_repairs_headerless_index_preserving_records(tmp_path):
     assert again["appended"] == 0
     assert again["headers_repaired"] == 0
     assert path.read_bytes() == repaired
+
+
+def test_append_feed_records_batches_one_append_and_preserves_annotations(tmp_path, monkeypatch):
+    records = append_articles(
+        str(tmp_path),
+        [
+            (_meta(guid="g1"), "one\n"),
+            (_meta(guid="g2", link="https://example.com/b"), "two\n"),
+        ],
+    )
+    feeds_dir = tmp_path / "feeds"
+    feed_meta = _feed_meta()
+    append_feed_annotation(
+        feeds_dir,
+        feed_meta,
+        {
+            "guid": "g1",
+            "file": records[0]["file"],
+            "offset": records[0]["offset"],
+            "category": "Tech",
+            "summary": "keep",
+            "score": 8,
+            "classified_at": "2026-05-02T00:00:00Z",
+        },
+    )
+    calls = []
+    original = md_archive._append_feed_lines
+
+    def spy(directory, feed_meta_arg, batch, dedup):
+        calls.append((len(batch), dedup))
+        return original(directory, feed_meta_arg, batch, dedup)
+
+    monkeypatch.setattr(md_archive, "_append_feed_lines", spy)
+
+    # Include an in-batch duplicate and an existing annotation beforehand.
+    append_feed_records(
+        feeds_dir,
+        feed_meta,
+        [records[0], records[1], dict(records[0], link="https://example.com/other")],
+    )
+
+    assert calls == [(3, True)]
+    path = feeds_dir / "feed-1.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["kind"] for line in lines] == [
+        "feed",
+        "annotation",
+        "article",
+        "article",
+    ]
+    assert validate_feed_index(path) == []
+    assert [json.loads(line)["guid"] for line in lines[2:]] == ["g1", "g2"]
+
+
+def test_corrupt_feed_index_jsonl_raises_and_validates(tmp_path):
+    feeds_dir = tmp_path / "feeds"
+    feed_meta = _feed_meta()
+    record = append_articles(str(tmp_path), [(_meta(), "body\n")])[0]
+    append_feed_record(feeds_dir, feed_meta, record)
+    path = feeds_dir / "feed-1.jsonl"
+    assert validate_feed_index(path) == []
+
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write("{this is not json}\n")
+
+    errors = validate_feed_index(path)
+    assert any("invalid JSON" in error for error in errors)
+    with pytest.raises(ValueError, match="invalid JSON"):
+        read_feed_index(path)
+    # Appending onto a corrupt index fails closed instead of hiding the line.
+    with pytest.raises(ValueError, match="invalid JSON"):
+        append_feed_record(feeds_dir, feed_meta, record)
+
+
+def test_repair_tail_ignores_magic_marker_inside_partial_tail_body(tmp_path):
+    target_root = tmp_path / "target"
+    other_root = tmp_path / "other"
+    append_articles(str(target_root), [(_meta(guid="g1"), "one\n")])
+    append_articles(
+        str(other_root),
+        [(_meta(guid="embedded", link="https://example.com/embedded"), "inner\n")],
+    )[0]
+    embedded_bytes = (
+        other_root / "archive" / "2026" / "05" / "01.md"
+    ).read_bytes()
+    path = target_root / "archive" / "2026" / "05" / "01.md"
+    original = path.read_bytes()
+
+    # Remove keys _encode_header will regenerate; use the raw metadata builder.
+    outer_meta = md_archive._record_meta(
+        {"guid": "g-outer", "feed_id": "feed-1", "link": "https://example.com/outer"},
+        b"x" * (len(embedded_bytes) + 10),
+    )
+    header = MAGIC + md_archive._encode_header(outer_meta) + b"\n" + JSON_END
+    tail = header + embedded_bytes
+    with path.open("ab") as handle:
+        handle.write(tail)
+
+    assert len(list(iter_records(path))) == 1
+    assert repair_tail(path) == len(tail)
+    assert path.read_bytes() == original
+    assert validate_archive(target_root / "archive") == []
+
+
+def test_rebuild_indexes_removes_stale_valid_index_but_keeps_unrelated(tmp_path):
+    records = append_articles(str(tmp_path), [(_meta(guid="g1"), "one\n")])
+    feeds_dir = tmp_path / "feeds"
+    append_feed_record(feeds_dir, _feed_meta(), records[0])
+    stale = feeds_dir / "feed-old.jsonl"
+    stale.write_text(
+        json.dumps(
+            {
+                "v": 1,
+                "kind": "feed",
+                "feed_id": "feed-old",
+                "feed_url": "https://old.example/feed.xml",
+                "site_url": "",
+                "title": "Old",
+            },
+            separators=(",", ":"),
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    unrelated = feeds_dir / "notes.jsonl"
+    unrelated.write_text("not a feed index\n", encoding="utf-8")
+
+    counts = rebuild_indexes(tmp_path / "archive", feeds_dir)
+
+    assert counts["removed"] == 1
+    assert not stale.exists()
+    assert unrelated.read_text(encoding="utf-8") == "not a feed index\n"
+    assert (feeds_dir / "feed-1.jsonl").is_file()
+
+
+def test_append_feed_annotation_records_link_and_reconciles_guidless(tmp_path):
+    records = append_articles(
+        str(tmp_path),
+        [(_meta(guid="", link="https://example.com/no-guid"), "body\n")],
+    )
+    feeds_dir = tmp_path / "feeds"
+    feed_meta = _feed_meta()
+    append_feed_record(feeds_dir, feed_meta, records[0])
+    append_feed_annotation(
+        feeds_dir,
+        feed_meta,
+        {
+            "guid": "",
+            "file": records[0]["file"],
+            "offset": records[0]["offset"],
+            "category": "Tech",
+            "summary": "guidless",
+            "score": 7,
+            "classified_at": "2026-05-02T00:00:00Z",
+        },
+    )
+    path = feeds_dir / "feed-1.jsonl"
+    header, entries = read_feed_index(path)
+    annotation = [entry for entry in entries if entry["kind"] == "annotation"][0]
+    assert annotation["link"] == "https://example.com/no-guid"
+
+    # An orphan guidless annotation pointing at no surviving record is dropped;
+    # the matching guidless annotation stays.
+    bad_annotation = dict(annotation, file=records[0]["file"], offset=999999)
+    bad_annotation.pop("link", None)
+    append_feed_annotation(feeds_dir, feed_meta, bad_annotation)
+
+    stats = reconcile_indexes(tmp_path / "archive", feeds_dir)
+    assert stats["annotations"] == 1
+    assert stats["dropped_annotations"] == 1
+    header, entries = read_feed_index(path)
+    annotations = [entry for entry in entries if entry["kind"] == "annotation"]
+    assert len(annotations) == 1
+    assert annotations[0]["link"] == "https://example.com/no-guid"
+
+
+def test_reconcile_does_not_rewrite_unchanged_index(tmp_path, monkeypatch):
+    records = append_articles(str(tmp_path), [(_meta(), "body\n")])
+    feeds_dir = tmp_path / "feeds"
+    feed_meta = _feed_meta()
+    append_feed_record(feeds_dir, feed_meta, records[0])
+    path = feeds_dir / "feed-1.jsonl"
+    original = path.read_bytes()
+    writes = []
+    original_write = md_archive._atomic_write_jsonl
+
+    def spy(target, records_arg):
+        writes.append(target)
+        return original_write(target, records_arg)
+
+    monkeypatch.setattr(md_archive, "_atomic_write_jsonl", spy)
+    stats = reconcile_indexes(tmp_path / "archive", feeds_dir)
+
+    assert stats["articles"] == 1
+    assert writes == []
+    assert path.read_bytes() == original
+
+
+def test_repair_feed_index_header_repairs_headerless_and_is_idempotent(tmp_path):
+    records = append_articles(str(tmp_path), [(_meta(), "body\n")])
+    feeds_dir = tmp_path / "feeds"
+    feed_meta = _feed_meta()
+    append_feed_record(feeds_dir, feed_meta, records[0])
+    path = feeds_dir / "feed-1.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(lines[1:]) + "\n", encoding="utf-8")
+
+    assert repair_feed_index_header(path, feed_meta) is True
+    header, entries = read_feed_index(path)
+    assert header["feed_id"] == "feed-1"
+    assert [entry["kind"] for entry in entries] == ["article"]
+    before = path.read_bytes()
+    assert repair_feed_index_header(path, feed_meta) is False
+    assert path.read_bytes() == before

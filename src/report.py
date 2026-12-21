@@ -102,18 +102,45 @@ def build_status(
     state = load_state(feed_state_path)
     articles = load_articles(article_state_path)
     feeds = state_summary(state)
+    state_feeds = state.get("feeds") or {}
+    feeds["disabled_urls"] = [
+        url for url, info in state_feeds.items()
+        if isinstance(info, dict) and info.get("disabled")
+    ]
+    feeds["failing_urls"] = [
+        url for url, info in state_feeds.items()
+        if isinstance(info, dict)
+        and not info.get("disabled")
+        and info.get("consecutive_failures", 0) > 0
+    ]
     article_summary = summarize_articles(article_state_path)
     output = _output_stats(data_dir)
     warnings = []
 
-    if feeds.get("total", 0) > 0:
-        disabled_ratio = feeds.get("disabled", 0) / feeds["total"]
+    total_feeds = int(feeds.get("total", 0) or 0)
+    if total_feeds == 0:
+        warnings.append("feed state has no tracked feeds; check metadata/restore")
+    else:
+        disabled_ratio = feeds.get("disabled", 0) / total_feeds
+        failing_ratio = feeds.get("failing", 0) / total_feeds
         if disabled_ratio >= 1:
             warnings.append("all feeds are disabled; fetching is effectively stopped")
         elif disabled_ratio > 0.7:
             warnings.append(
                 f"{feeds['disabled']}/{feeds['total']} feeds disabled "
                 f"({disabled_ratio:.0%}); check feed health"
+            )
+        if failing_ratio > 0.15:
+            warnings.append(
+                f"{feeds.get('failing', 0)}/{total_feeds} feeds are failing "
+                f"({failing_ratio:.0%}); review dead/retrying feeds"
+            )
+        kinds = feeds.get("error_kinds") or {}
+        dead = int(kinds.get("permanent", 0) or 0) + int(kinds.get("parse", 0) or 0)
+        if dead > 0:
+            warnings.append(
+                f"{dead} feed(s) have permanent/parse errors; consider skip=true "
+                "or pruning feeds.toml"
             )
     if ai_enabled and article_summary.get("unclassified", 0) > 0:
         warnings.append(
@@ -185,6 +212,14 @@ def _render_status_md(status: dict) -> str:
             lines.append(f"- {html.escape(str(warning))}")
         lines.append("")
 
+    violations = status.get("violations") or []
+    if violations:
+        lines.append("## Contract violations")
+        lines.append("")
+        for violation in violations:
+            lines.append(f"- {html.escape(str(violation))}")
+        lines.append("")
+
     return "\n".join(lines)
 
 
@@ -225,6 +260,7 @@ def print_summary(status: dict) -> str:
         f"| Last classify | {status.get('last_classify', '') or '—'} |",
         f"| AI enabled | {'yes' if status.get('ai_enabled', True) else 'no'} |",
         f"| Warnings | {len(status.get('warnings') or [])} |",
+        f"| Contract violations | {len(status.get('violations') or [])} |",
         "",
     ]
     text = "\n".join(lines)
@@ -275,11 +311,13 @@ def check_status(
 
     total_feeds = int(feeds.get("total", 0) or 0)
     disabled_feeds = int(feeds.get("disabled", 0) or 0)
-    if total_feeds > 0 and disabled_feeds >= total_feeds:
+    if total_feeds <= 0:
+        violations.append(
+            "feed state is empty; no feeds are tracked (metadata may be missing/corrupt)"
+        )
+    elif disabled_feeds >= total_feeds:
         violations.append("all feeds are disabled; fetching is effectively stopped")
-    elif total_feeds > 0 and _is_stale(
-        status.get("last_fetch", ""), freshness_hours, now
-    ):
+    elif _is_stale(status.get("last_fetch", ""), freshness_hours, now):
         violations.append(
             f"last fetch is missing or older than {freshness_hours}h"
         )

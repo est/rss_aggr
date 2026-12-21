@@ -66,7 +66,7 @@ data
 | feed 抓取状态 | `feed_state.json` | `--fetch` / `src.feed_state` | 整体替换 | `data` | 到期判断、自动禁用、`--report` |
 | 待分类元数据 | `article_state.json`（`{"v":1,"articles":[...]}`） | `--fetch` / `--classify` / `--cleanup` | 整体替换 | `data` | 分类队列、状态统计、索引补全 |
 | 运行状态报告 | `status.json` | `--report` / `--check` | 整体替换 | **不持久化**：仅工作区当轮，不进 cache、不进 `data`；部署时复制为 `_site/health.json` | 运维、健康检查 |
-| 人工摘要 | `output/` | `--classify` → `src.storage.save_daily_results` | 按天重写 | 派生；仅工作区/cache，旧 `data` 可能残留，下一份快照删除 | 人看；**不参与去重/分类** |
+| 人工摘要（遗留） | `output/` | `--classify` → `src.storage.save_daily_results` / `--report` | 按天重写 | 派生；仅工作区，不进 cache/data；旧 `data` 残留下一份快照删除 | 人看；**不参与去重/分类** |
 | 热数据 | `.runtime/` | workflow 的 Prepare runtime cache | 整目录 | Actions cache | 下一轮恢复 |
 | 静态站点 | `_site/` | `python -m src.render` | 每次重建 | Pages artifact | 浏览器、JSON Feed 消费者 |
 | 旧站点 | `gh-pages` | 旧架构遗留 | — | 旧分支 | 迁移用，最终删除 |
@@ -91,7 +91,7 @@ feeds.toml / sources.toml（main）
         │
         │  --classify：按 article_state 的坐标从 archive 读回正文 → AI
         ├──────────────► feeds/<feed_id>.jsonl       （先追加 annotation）
-        ├──────────────► output/YYYY/MMDD.md         （派生摘要，仅工作区/cache）
+        ├──────────────► output/YYYY/MMDD.md         （遗留派生摘要，仅工作区，不进 cache/data）
         └──────────────► article_state.json          （最后标记 classified；失败保持 pending）
         │
         │  src.render：archive + feeds，叠加 feeds.toml 当前 title/site
@@ -101,7 +101,7 @@ feeds.toml / sources.toml（main）
         └──────────────► _site/feeds/<id>.json        （JSON Feed 1.1，元数据+摘要+_archive）
         │
         ├──► Actions artifact → GitHub Pages（含由 status.json 复制的 health.json）
-        ├──► Actions cache（.runtime/：feed_state + article_state + archive/feeds/output）
+        ├──► Actions cache（.runtime/：feed_state + article_state + archive/feeds）
         └──► data 分支（feed_state/article_state + archive/feeds + .gitattributes，约每天一次；无 status.json/output）
 ```
 
@@ -114,7 +114,7 @@ feeds.toml / sources.toml（main）
 - 分类时不重新抓网页，而是用 `article_state.json` 里的 `archive_offset` / `archive_length` 从归档里读正文。
 - 写入顺序是 `archive → article_state → feeds index`；索引写失败的行保留 `indexed=false`，下一轮 `--fetch` 从归档补写，不重复写正文。
 - 分类时先追加 annotation，再写 `output/`，最后才标记 `classified`；任何一步失败都会保持 pending 重试，不会出现“已分类但没有摘要”的静默状态。
-- `status.json` 是 `--report` / `--check` 从 `feed_state.json` + `article_state.json` 现算的报告，不是运行输入，也不会进入快照；部署时复制为 `_site/health.json`。
+- `status.json` 是 `--report` / `--check` 从 `feed_state.json` + `article_state.json` 现算的报告，不是运行输入，也不会进入快照；`--check` 会把 violations/contract_ok 写入其中，再复制为 `_site/health.json`。
 - `output/` 是给人看的 Markdown 表格；冷启动缺失不会影响分类，也不要把它当归档；新 `data` 快照不再包含它。
 - `feeds.toml` 的 title/site 在 render 时覆盖 JSONL header 的显示值；索引文件本身仍保持 append-only 的历史 header。
 - 对外消费用的是 `_site/feeds/<id>.json`，不是 `data` 分支本身。
@@ -184,7 +184,7 @@ collect（checkout 同一个事件 SHA）
   7. --cleanup
   8. --report（生成 status.json，仅当轮工作区）
   9. src.render → _site
- 10. status.json → _site/health.json
+ 10. --check → status.json（含 violations） → _site/health.json
  11. upload-pages-artifact + deploy-pages
  12. --check
  13. Prepare runtime cache → Save runtime cache（不含 status.json）
@@ -195,11 +195,11 @@ collect（checkout 同一个事件 SHA）
 
 ```text
 读：有效 cache  >  data 分支  >  空状态
-写：cache（每轮，校验通过后；feed_state/article_state/archive/feeds/output）
+写：cache（每轮，校验通过后；feed_state/article_state/archive/feeds）
     data（校验通过 + 距最近 snapshot commit ≥ 20 小时，或手动强制；feed_state/article_state/archive/feeds/.gitattributes）
 ```
 
-因此要记住：**cache 可能比 `data` 新**。`data` 是每日快照，不是实时状态；cache 被驱逐时，最近不到 20 小时的增量需要从 `data` 冷启动并重新抓取窗口内内容。`status.json` 和 `output/` 都不属于持久运行状态：前者不写 cache/data（只发布为 `health.json`），后者只是派生摘要且新快照会删除。
+因此要记住：**cache 可能比 `data` 新**。`data` 是每日快照，不是实时状态；cache 被驱逐时，最近不到 20 小时的增量需要从 `data` 冷启动并重新抓取窗口内内容。`status.json` 和 `output/` 都不属于持久运行状态：前者不写 cache/data（只发布为 `health.json`），后者只是遗留派生摘要且不进 cache、新快照会删除。
 
 ## 6. 给别的系统读取时，读什么？
 

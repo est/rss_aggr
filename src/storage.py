@@ -215,13 +215,17 @@ def save_daily_results(
     if skipped:
         print(f"  Skipped {skipped} articles (no date / future)", flush=True)
 
+    # Seed dedupe keys from every existing daily file so an article that
+    # switches dates (invalid/updated published time) cannot be written twice
+    # under two days.
+    dedup_links = load_seen_links(data_dir)
+
     for key, articles in by_date.items():
         yyyy, mmdd = key.split("/")
         path = Path(data_dir) / yyyy
         path.mkdir(parents=True, exist_ok=True)
         file_path = path / f"{mmdd}.md"
 
-        existing_links = set()
         existing_lines = []
         if file_path.exists():
             content = file_path.read_text(encoding="utf-8")
@@ -230,7 +234,7 @@ def save_daily_results(
                     existing_lines.append(_upgrade_old_row_to_category(line))
                     link = _extract_row_link(line)
                     if link:
-                        existing_links.add(_dedup_key(link))
+                        dedup_links.add(_dedup_key(link))
 
         new_rows = []
         for a in articles:
@@ -246,10 +250,10 @@ def save_daily_results(
             summary = _md_escape((c.get("summary") or "")[:SUMMARY_MAX_CHARS])
             score = _format_score(c.get("score"))
             key_for_link = _dedup_key(link)
-            if key_for_link and key_for_link in existing_links:
+            if key_for_link and key_for_link in dedup_links:
                 continue
             if key_for_link:
-                existing_links.add(key_for_link)
+                dedup_links.add(key_for_link)
             new_rows.append(
                 f"| {author} | {title_cell} | {category or '—'} | "
                 f"{summary or '—'} | {score} |"

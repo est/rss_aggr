@@ -278,6 +278,27 @@ class ArticleCacheTests(unittest.TestCase):
                 },
             )
 
+    def test_cleanup_pending_prefers_cached_at_over_old_published(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _path(tmp)
+            save_articles(
+                [
+                    # Newly cached with an old publish date -> kept.
+                    {"link": "https://a.com/new-old-pub", "status": STATUS_PENDING,
+                     "published": _iso(-30), "cached_at": _iso(-1)},
+                    # Old cache with a recent publish date -> removed.
+                    {"link": "https://a.com/old-cache", "status": STATUS_FAILED,
+                     "published": _iso(-1), "cached_at": _iso(-30)},
+                ],
+                path,
+            )
+            removed = cleanup_articles(keep_days=14, path=path)
+            self.assertEqual(removed, 1)
+            self.assertEqual(
+                {a["link"] for a in load_articles(path)},
+                {"https://a.com/new-old-pub"},
+            )
+
     def test_unclassified_uses_classified_at_window(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = _path(tmp)

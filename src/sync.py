@@ -1,7 +1,8 @@
 """Sync external feed lists into feeds.toml."""
 import json
+import re
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
@@ -64,6 +65,87 @@ def _parse_toml_feeds(content: bytes) -> list[dict]:
     return feeds
 
 
+MAX_SOURCE_BYTES = 5 * 1024 * 1024
+MAX_REDIRECTS = 5
+
+
+def _fetch_source_bytes(
+    url: str,
+    label: str,
+    user_agent: str,
+    *,
+    timeout: int = 30,
+    attempts: int = 2,
+) -> bytes:
+    """Fetch a remote feed list with redirect and size guards.
+
+    Every redirect target is re-validated with ``is_safe_public_http_url`` so
+    a public source cannot bounce the runner to an internal address. The body
+    is capped at ``MAX_SOURCE_BYTES`` to avoid loading huge/unbounded payloads.
+    """
+    current = url
+    last_exc: Exception | None = None
+    for attempt in range(max(1, attempts)):
+        try:
+            for _hop in range(MAX_REDIRECTS + 1):
+                if not is_safe_public_http_url(current):
+                    raise SyncSourceError(
+                        f"{label}: invalid or non-public source URL: {current!r}"
+                    )
+                resp = requests.get(
+                    current,
+                    timeout=timeout,
+                    headers={"User-Agent": user_agent},
+                    allow_redirects=False,
+                    stream=True,
+                )
+                status = getattr(resp, "status_code", 200)
+                if status in (301, 302, 303, 307, 308):
+                    headers = getattr(resp, "headers", {}) or {}
+                    location = headers.get("Location") or headers.get("location")
+                    close = getattr(resp, "close", None)
+                    if close is not None:
+                        close()
+                    if not location:
+                        raise SyncSourceError(
+                            f"{label}: redirect response missing Location header"
+                        )
+                    current = urljoin(current, location)
+                    continue
+                if status is not None and status >= 400:
+                    resp.raise_for_status()
+                chunks = []
+                total = 0
+                if hasattr(resp, "iter_content"):
+                    for chunk in resp.iter_content(chunk_size=64 * 1024):
+                        if not chunk:
+                            continue
+                        total += len(chunk)
+                        if total > MAX_SOURCE_BYTES:
+                            raise SyncSourceError(
+                                f"{label}: source response exceeds "
+                                f"{MAX_SOURCE_BYTES} bytes"
+                            )
+                        chunks.append(chunk)
+                    return b"".join(chunks)
+                content = getattr(resp, "content", b"")
+                if len(content) > MAX_SOURCE_BYTES:
+                    raise SyncSourceError(
+                        f"{label}: source response exceeds {MAX_SOURCE_BYTES} bytes"
+                    )
+                return content
+            raise SyncSourceError(
+                f"{label}: too many redirects (max {MAX_REDIRECTS})"
+            )
+        except SyncSourceError:
+            raise
+        except requests.RequestException as exc:
+            last_exc = exc
+            if attempt + 1 < max(1, attempts):
+                continue
+    raise SyncSourceError(f"{label}: fetch failed: {last_exc}") from last_exc
+
+
 def parse_remote(source: dict, user_agent: str = "rss_aggr/1.0") -> list[dict]:
     """Fetch and parse a remote feed list (OPML or TOML).
 
@@ -80,13 +162,10 @@ def parse_remote(source: dict, user_agent: str = "rss_aggr/1.0") -> list[dict]:
 
     print(f"  Fetching {label}... ", end="", flush=True)
     try:
-        resp = requests.get(url, timeout=30, headers={"User-Agent": user_agent})
-        resp.raise_for_status()
-    except requests.RequestException as exc:
+        content = _fetch_source_bytes(url, label, user_agent)
+    except SyncSourceError:
         print("FAILED")
-        raise SyncSourceError(f"{label}: fetch failed: {exc}") from exc
-
-    content = resp.content
+        raise
     try:
         if _looks_like_opml(content, urlsplit(url).path):
             feeds = parse_opml_bytes(content)
@@ -183,9 +262,88 @@ def dedupe_feeds(data: dict) -> int:
     return removed
 
 
+def _feed_block_lines(feed: dict) -> list[str]:
+    lines = ["[[category.feed]]"]
+    _write_mapping(lines, feed)
+    lines.append("")
+    return lines
+
+
+def _append_feeds_text(text: str, new_by_cat: dict[str, list[dict]]) -> str:
+    """Append new feeds to existing TOML text while preserving comments/order.
+
+    Existing ``[[category]]`` sections are split by header line; new
+    ``[[category.feed]]`` blocks are inserted at the end of the matching
+    category section, or a new category section is appended when missing.
+    Falls back to a full serialisation only when the existing text cannot be
+    parsed as TOML.
+    """
+    if not text.strip():
+        data = {
+            "category": [
+                {"name": name, "feed": feeds}
+                for name, feeds in new_by_cat.items()
+            ]
+        }
+        lines: list[str] = []
+        _write_mapping(lines, data, skip={"category"})
+        if lines:
+            lines.append("")
+        for cat in data["category"]:
+            lines.append("[[category]]")
+            lines.append(f"name = {_toml_string(cat['name'])}")
+            lines.append("")
+            for feed in cat["feed"]:
+                lines.extend(_feed_block_lines(feed))
+        return "\n".join(lines)
+
+    # Split the file into leading preamble + category sections.
+    starts = [m.start() for m in re.finditer(r"(?m)^\[\[category\]\]\s*$", text)]
+    if not starts:
+        # No category headers (unexpected but valid maybe): append new sections.
+        extra = []
+        for name, feeds in new_by_cat.items():
+            extra.append("[[category]]")
+            extra.append(f"name = {_toml_string(name)}")
+            extra.append("")
+            for feed in feeds:
+                extra.extend(_feed_block_lines(feed))
+        return text.rstrip() + "\n\n" + "\n".join(extra)
+
+    preamble = text[: starts[0]].rstrip()
+    sections = []
+    for i, start in enumerate(starts):
+        end = starts[i + 1] if i + 1 < len(starts) else len(text)
+        sections.append(text[start:end].rstrip() + "\n")
+    remaining = dict(new_by_cat)
+    out_sections = []
+    for section in sections:
+        try:
+            parsed = tomllib.loads(section)
+            name = (parsed.get("category") or [{}])[0].get("name", "")
+        except (ValueError, TypeError):
+            name = ""
+        if name in remaining:
+            block = "\n".join(
+                line for feed in remaining.pop(name) for line in _feed_block_lines(feed)
+            )
+            section = section.rstrip() + "\n\n" + block.rstrip() + "\n"
+        out_sections.append(section)
+    for name, feeds in remaining.items():
+        lines = ["[[category]]", f"name = {_toml_string(name)}", ""]
+        for feed in feeds:
+            lines.extend(_feed_block_lines(feed))
+        out_sections.append("\n".join(lines).rstrip() + "\n")
+    pieces = ([preamble + "\n\n"] if preamble else []) + out_sections
+    return "".join(pieces)
+
+
 def save_feeds_toml(data: dict, path: Path):
     """Save feeds.toml in human-readable format with escaped values."""
     lines = []
+    _write_mapping(lines, data, skip={"category"})
+    if lines:
+        lines.append("")
     for cat in data.get("category", []):
         lines.append("[[category]]")
         lines.append(f"name = {_toml_string(cat.get('name', ''))}")
@@ -207,8 +365,10 @@ def sync(
 ) -> dict:
     """Fetch external sources, merge into feeds.toml and return stats.
 
-    Source failures are isolated: the remaining sources are still processed
-    and feeds.toml is still written for the sources that succeeded.
+    Source failures are isolated: the remaining sources are still processed,
+    but feeds.toml is only written when no source-level errors occurred so a
+    partial sync can never be committed. Existing comments and formatting in
+    feeds.toml are preserved for normal append-only syncs.
 
     Returns a dict with ``new``, ``skipped``, ``removed``, ``total``,
     ``errors`` (source-level failures; fatal for the sync step) and
@@ -245,7 +405,7 @@ def sync(
 
     print(f"[sync] {len(sources)} sources to sync")
 
-    new_by_cat: dict[str, list[str]] = {}
+    new_by_cat: dict[str, list[dict]] = {}
 
     for source in sources:
         label = _source_label(source)
@@ -283,35 +443,51 @@ def sync(
             if key in existing_feeds_by_url:
                 stats["skipped"] += 1
                 continue
-            existing_feeds_by_url[key] = {
+            feed_entry = {
                 "title": f.get("title", ""),
                 "url": url,
                 "site": site,
                 "priority": source.get("priority", 10),
             }
-            new_by_cat.setdefault(target_cat, []).append(key)
+            existing_feeds_by_url[key] = feed_entry
+            new_by_cat.setdefault(target_cat, []).append(feed_entry)
             stats["new"] += 1
 
-    for cat_name, new_keys in new_by_cat.items():
-        for key in new_keys:
-            feed = existing_feeds_by_url[key]
-            found = False
-            for cat in existing.get("category", []):
-                if cat["name"] == cat_name:
-                    cat.setdefault("feed", []).append(feed)
-                    found = True
-                    break
-            if not found:
-                existing.setdefault("category", []).append({
-                    "name": cat_name,
-                    "feed": [feed],
-                })
+    # Merge into the parsed structure for dedupe/stats regardless of errors so
+    # callers see accurate counters, but only write the file when clean.
+    for cat_name, new_feeds in new_by_cat.items():
+        found = False
+        for cat in existing.get("category", []):
+            if cat.get("name") == cat_name:
+                cat.setdefault("feed", []).extend(new_feeds)
+                found = True
+                break
+        if not found:
+            existing.setdefault("category", []).append({
+                "name": cat_name,
+                "feed": list(new_feeds),
+            })
 
     stats["removed"] = dedupe_feeds(existing)
     stats["total"] = sum(
         len(cat.get("feed", [])) for cat in existing.get("category", [])
     )
-    save_feeds_toml(existing, Path(feeds_path))
+    if errors:
+        print(
+            "\n[sync] Source errors present; feeds.toml was NOT modified "
+            f"({len(errors)} error(s))"
+        )
+    else:
+        path = Path(feeds_path)
+        if stats["removed"]:
+            # Canonical duplicate cleanup needs a full rewrite (rare).
+            save_feeds_toml(existing, path)
+        elif new_by_cat:
+            original = path.read_text(encoding="utf-8") if path.exists() else ""
+            updated = _append_feeds_text(original, new_by_cat)
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(updated, encoding="utf-8")
+            tmp.replace(path)
     print(
         f"\n[sync] Done: +{stats['new']} new, {stats['skipped']} skipped (dup), "
         f"{stats['removed']} removed (canonical dup), "

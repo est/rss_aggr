@@ -1,4 +1,9 @@
-from src.sanitize import sanitize_html, sanitize_text
+from src.sanitize import (
+    sanitize_html,
+    sanitize_markdown,
+    sanitize_text,
+    scrub_markdown,
+)
 
 BASE = "https://example.com/posts/1"
 
@@ -114,3 +119,98 @@ def test_sanitize_text_strips_tags_and_normalizes_whitespace():
     assert sanitize_text("  Hello <script>x</script>\n <b>world</b>  ") == "Hello x world"
     assert sanitize_text(None) == ""
     assert sanitize_text("Tom &amp; Jerry") == "Tom & Jerry"
+
+
+def test_sanitize_text_never_decodes_entities_into_raw_markup():
+    result = sanitize_text("&lt;img src=x onerror=alert(1)&gt; hello")
+    assert "<img" not in result
+    assert "onerror" not in result
+    assert result == "hello"
+
+    nested = sanitize_text("&amp;lt;script&amp;gt;alert(1)&amp;lt;/script&amp;gt;")
+    assert "<script" not in nested.lower()
+    assert "alert(1)" in nested
+
+    numeric = sanitize_text("&#60;script&#62;alert(1)&#60;/script&#62;")
+    assert "<script" not in numeric.lower()
+
+    unclosed = sanitize_text("ok <img src=x onerror=alert(1)")
+    assert "<img" not in unclosed
+    assert unclosed == "ok"
+
+
+def test_sanitize_text_keeps_reasonable_angle_bracket_text():
+    assert sanitize_text("a < b") == "a < b"
+    result = sanitize_text("C++ <vector>")
+    assert result.startswith("C++")
+    assert "<vector" not in result
+
+
+def test_markdown_scrub_blocks_commonmark_dangerous_link_forms():
+    cases = [
+        "[x](javascript:alert(1))",
+        "[x](<javascript:alert(1)>)",
+        '[x](javascript:alert(1) "title")',
+        "[x](JaVaScRiPt:alert(1))",
+        "[x](java\nscript:alert(1))",
+        "[x](java\tscript:alert(1))",
+        "[x](&#x6a;avascript:alert(1))",
+        "[x](javascript%3Aalert(1))",
+        "[x](data:text/html,<script>alert(1)</script>)",
+        "![x](data:image/png;base64,AAAA)",
+        "[x](vbscript:msgbox(1))",
+        "[x](file:///etc/passwd)",
+        '[id]: javascript:alert(1) "title"',
+        "[id]: <javascript:alert(1)>",
+        "[id]: &lt;javascript:alert(1)&gt;",
+        "[id]: data:text/html,x",
+        "[id]: file:///etc/passwd",
+    ]
+    for source in cases:
+        result = sanitize_markdown(source)
+        lowered = result.lower()
+        assert "javascript:" not in lowered, (source, result)
+        assert "vbscript:" not in lowered, (source, result)
+        assert "data:" not in lowered, (source, result)
+        assert "file:" not in lowered, (source, result)
+
+
+def test_markdown_scrub_blocks_control_character_and_multiline_reference_variants():
+    result = sanitize_markdown("[id]: java\nscript:alert(1)")
+    assert "javascript:" not in result.lower()
+    assert "script:alert" not in result.lower()
+
+    result = sanitize_markdown("&#x6a;avascript: via entity in a link syntax? [x](<\u0000javascript:alert(1)>)")
+    assert "[x](#)" in result
+
+
+def test_markdown_scrub_leaves_normal_links_untouched():
+    source = (
+        "[About](https://example.com/about)\n"
+        '![pic](https://example.com/pic.png "Image")\n'
+        "[ref]: https://example.com/page \"Title\"\n"
+        "[mail](mailto:someone@example.com)\n"
+        "[anchor](#section)\n"
+    )
+    result = sanitize_markdown(source)
+    assert "[About](https://example.com/about)" in result
+    assert '![pic](https://example.com/pic.png "Image")' in result
+    assert '[ref]: https://example.com/page "Title"' in result
+    assert "[mail](mailto:someone@example.com)" in result
+    assert "[anchor](#section)" in result
+
+
+def test_markdown_scrub_escapes_raw_executable_markup():
+    result = sanitize_markdown('hello <img src=x onerror=alert(1)> <script>alert(2)</script>')
+    assert "<img" not in result.lower()
+    assert "<script" not in result.lower()
+    assert "&lt;img" in result
+    assert "hello" in result
+
+
+def test_sanitize_markdown_and_alias_normalize_and_scrub():
+    source = "[bad](javascript:alert(1))\r\n\r\n\r\n\r\ntext  "
+    result = sanitize_markdown(source)
+    assert result == "[bad](#)\n\ntext\n"
+    assert scrub_markdown(source) == result
+    assert sanitize_markdown(None) == ""

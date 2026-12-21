@@ -35,6 +35,10 @@ TRANSIENT_MAX_HOURS = 24 * 7
 RATE_LIMIT_RETRY_HOURS = 2
 BLOCKED_RETRY_DAYS = 7
 DEFAULT_DISABLE_DAYS = 7
+# Permanent/parse and no-full-text feeds are quarantined for a very long time;
+# only a manual `--forget` (or reset) re-enables them, avoiding auto re-probe
+# churn every week.
+LONG_DISABLE_DAYS = 3650
 
 
 def _now() -> datetime:
@@ -71,14 +75,11 @@ def classify_error(error: str) -> str:
     """
     text = (error or "").strip().lower()
 
-    # Explicit parse errors come from our own fetcher prefix. Do not infer
-    # parse errors from the URL (e.g. ".../feed.xml" on a 500 response).
-    if text.startswith("parse error") or "parse error" in text or "invalid feed" in text:
-        return ERROR_PARSE
-
     # Only trust a status code at the start of the message. The URL often
     # contains status-looking slugs like /404-feed.xml; scanning the whole
-    # string would misclassify a transient 500 as permanent.
+    # string would misclassify a transient 500 as permanent. Check this before
+    # parse-error substring detection so e.g. a 500 mentioning "parse error"
+    # stays transient.
     status_match = re.match(r"^(?:http\s+)?(\d{3})\b", text)
     if status_match:
         status = int(status_match.group(1))
@@ -86,6 +87,9 @@ def classify_error(error: str) -> str:
             return ERROR_PERMANENT
         if status in (401, 403):
             return ERROR_BLOCKED
+        if status in (408, 425):
+            # Request Timeout / Too Early: server-side transient conditions.
+            return ERROR_TRANSIENT
         if status == 429:
             return ERROR_RATE_LIMIT
         if 500 <= status <= 599:
@@ -94,6 +98,21 @@ def classify_error(error: str) -> str:
             # Other client errors are unlikely to heal by themselves.
             return ERROR_PERMANENT
         return ERROR_TRANSIENT
+
+    # Configuration/URL errors that cannot heal by retrying.
+    if any(token in text for token in (
+        "invalidurl", "invalid url",
+        "missingschema", "missing schema", "no scheme supplied",
+        "invalidschema", "invalid schema", "no connection adapters",
+        "toomanyredirects", "too many redirects",
+        "maximum number of redirects exceeded", "exceeded 30 redirects",
+    )):
+        return ERROR_PERMANENT
+
+    # Explicit parse errors come from our own fetcher prefix. Do not infer
+    # parse errors from the URL (e.g. ".../feed.xml" on a 500 response).
+    if text.startswith("parse error") or "parse error" in text or "invalid feed" in text:
+        return ERROR_PARSE
 
     if "too many requests" in text:
         return ERROR_RATE_LIMIT
@@ -251,7 +270,11 @@ mark_fed = mark_ok
 
 def disable_feed(state: dict, url: str, reason: str = "too many failures",
                  disabled_until=None):
-    """Disable a feed, by default for seven days (then auto re-enabled)."""
+    """Disable a feed, by default for seven days (then auto re-enabled).
+
+    Callers that want a long/manual-only quarantine pass ``disabled_until``
+    explicitly (see ``LONG_DISABLE_DAYS``).
+    """
     feed = _get_feed(state, url)
     now = _now()
     until = _parse_dt(disabled_until) or (now + timedelta(days=DEFAULT_DISABLE_DAYS))
@@ -361,12 +384,17 @@ def get_due_feeds(feeds: list[dict], state: dict, interval_hours: int = 24,
                 state,
                 url,
                 f"{kind} error failed {failures}x consecutively",
-                disabled_until=now + timedelta(days=DEFAULT_DISABLE_DAYS),
+                disabled_until=now + timedelta(days=LONG_DISABLE_DAYS),
             )
             continue
 
         retry_at = _parse_dt(feed.get("retry_at"))
-        if retry_at and retry_at > now:
+        if retry_at is not None:
+            if retry_at > now:
+                continue
+            # A scheduled retry that has come due is due regardless of the
+            # normal fetch interval (last_attempt was recorded at failure time).
+            due.append(f)
             continue
 
         last_attempt = _parse_dt(feed.get("last_attempt"))

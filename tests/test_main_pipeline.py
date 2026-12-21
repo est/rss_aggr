@@ -244,6 +244,27 @@ class FetchStepTests(unittest.TestCase):
             b_id = md_archive.feed_id(feed_b["xml_url"], feed_b["html_url"], feed_b["title"])
             self.assertFalse((Path("feeds") / f"{b_id}.jsonl").exists())
 
+    def test_same_guid_in_different_feeds_does_not_dedupe_unrelated_articles(self):
+        feed_a = _feed("a.com", "A")
+        feed_b = _feed("b.com", "B")
+        entry_a = _entry(link="https://a.com/post/1", guid="1")
+        entry_b = _entry(link="https://b.com/other", guid="1")
+        results = [
+            {"feed": feed_a, "status": "ok", "entries": [entry_a]},
+            {"feed": feed_b, "status": "ok", "entries": [entry_b]},
+        ]
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            with patch("src.main.load_config", return_value=_fetch_config()), \
+                    patch("src.main.parse_feeds", return_value=[feed_a, feed_b]), \
+                    patch("src.main.load_state", return_value={"feeds": {}}), \
+                    patch("src.main.save_state"), \
+                    patch("src.main.validate_articles_file", return_value="ok"), \
+                    patch("src.fetcher.fetch_all_feeds", return_value=results):
+                step_fetch()
+            self.assertEqual(len(load_articles()), 2)
+            records = list(md_archive.iter_records("archive/2026/11/01.md"))
+            self.assertEqual(len(records), 2)
+
     def test_archive_append_failure_fails_the_step(self):
         feed = _feed()
         results = [{"feed": feed, "status": "ok", "entries": [_entry()]}]
@@ -276,11 +297,34 @@ class FetchStepTests(unittest.TestCase):
                     patch("src.main.validate_articles_file", return_value="ok"), \
                     patch("src.fetcher.fetch_all_feeds", return_value=results), \
                     patch(
-                        "src.main.md_archive.append_feed_record",
+                        "src.main.md_archive.append_feed_records",
                         side_effect=OSError("index full"),
                     ):
                 with self.assertRaisesRegex(RuntimeError, "index full"):
                     step_fetch()
+
+    def test_empty_body_is_not_archived(self):
+        feed = _feed()
+        entries = [
+            _entry(link="https://a.com/empty", guid="empty", content="   "),
+            _entry(link="https://a.com/empty2", guid="empty2", content="<p> </p>"),
+        ]
+        results = [{"feed": feed, "status": "ok", "entries": entries}]
+        state = {"feeds": {}}
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            with patch("src.main.load_config", return_value=_fetch_config()), \
+                    patch("src.main.parse_feeds", return_value=[feed]), \
+                    patch("src.main.load_state", return_value=state), \
+                    patch("src.main.save_state"), \
+                    patch("src.main.validate_articles_file", return_value="ok"), \
+                    patch("src.fetcher.fetch_all_feeds", return_value=results):
+                step_fetch()
+            self.assertFalse(Path("archive").exists())
+            self.assertEqual(load_articles(), [])
+            self.assertEqual(
+                state["feeds"][feed["xml_url"]]["disabled"] if state["feeds"][feed["xml_url"]].get("disabled") else False,
+                False,
+            )
 
     def test_missing_articles_cache_forces_full_fetch(self):
         feed = _feed()
@@ -300,6 +344,8 @@ class FetchStepTests(unittest.TestCase):
             _, kwargs = fetch_all.call_args
             self.assertEqual(kwargs["feeds_state"], {})
             save_articles.assert_called_once_with([])
+            # Stale conditional validators must not survive a force refresh.
+            self.assertNotIn("etag", state["feeds"][feed["xml_url"]])
 
     def test_cache_miss_env_forces_immediate_refetch(self):
         feed = _feed()
@@ -604,6 +650,27 @@ class ClassifyStepTests(unittest.TestCase):
             # Title-only rows have no classification to annotate.
             self.assertEqual(len(annotations), 0)
 
+    def test_pending_row_without_archive_ref_is_not_classified_title_only(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            save_articles([{
+                "link": "https://a.com/no-ref",
+                "guid": "g-no-ref",
+                "title": "No Ref",
+                "published": "2026-11-01T00:00:00Z",
+                "cached_at": "2026-11-01T00:00:00Z",
+                "status": "pending",
+            }])
+            with patch("src.main.load_config", return_value=_classify_config()), \
+                    patch("src.main.parse_feeds", return_value=[]), \
+                    patch("src.main.load_state", return_value={"feeds": {}}), \
+                    patch("src.main.save_state"), \
+                    patch("src.main.classify_articles") as classify:
+                step_classify()
+            classify.assert_not_called()
+            row = load_articles()[0]
+            self.assertEqual(row["status"], "pending")
+            self.assertEqual(row["archive_error"], "missing archive reference")
+
     def test_missing_archive_record_keeps_article_pending(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
             article, record, _feed_meta = _seed_archived()
@@ -756,6 +823,25 @@ class CheckStepTests(unittest.TestCase):
                 patch("src.main.validate_articles_file", return_value="corrupt"):
             with self.assertRaisesRegex(RuntimeError, "corrupt"):
                 step_check()
+
+    def test_check_writes_violations_and_contract_flag(self):
+        status = {
+            "generated_at": "2026-11-01T00:00:00Z",
+            "feeds": {"total": 1},
+            "articles": {},
+            "output": {},
+            "warnings": [],
+        }
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            with patch("src.main.load_config", return_value=_fetch_config()), \
+                    patch("src.main.validate_articles_file", return_value="ok"), \
+                    patch("src.report.build_status", return_value=dict(status)), \
+                    patch("src.report.check_status", return_value=["last fetch stale"]):
+                with self.assertRaises(SystemExit):
+                    step_check()
+            saved = json.loads(Path("status.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["violations"], ["last fetch stale"])
+            self.assertFalse(saved["contract_ok"])
 
     def test_report_fails_on_corrupt_article_state(self):
         with patch("src.main.load_config", return_value=_fetch_config()), \

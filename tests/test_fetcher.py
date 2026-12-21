@@ -1,3 +1,4 @@
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -6,7 +7,12 @@ import requests
 
 from src import fetcher
 from src.article_state import article_keys
-from src.fetcher import _parse_entry_published, _request_with_retry, fetch_feed
+from src.fetcher import (
+    _detect_encoding,
+    _parse_entry_published,
+    _request_with_retry,
+    fetch_feed,
+)
 
 
 def _response(status_code, headers=None, body=b"", url="https://example.com/feed"):
@@ -28,7 +34,11 @@ def _rss(items):
         parts.append("<item>")
         parts.append(f"<title>{item['title']}</title>")
         parts.append(f"<link>{item['link']}</link>")
-        parts.append(f"<guid>{item['link']}</guid>")
+        if "guid" in item:
+            if item["guid"] is not None:
+                parts.append(f"<guid>{item['guid']}</guid>")
+        else:
+            parts.append(f"<guid>{item['link']}</guid>")
         if item.get("published"):
             parts.append(f"<pubDate>{item['published']}</pubDate>")
         parts.append("</item>")
@@ -259,6 +269,320 @@ class FetchFeedTests(unittest.TestCase):
         self.assertNotIn("If-Modified-Since", second_headers)
 
 
+class _FakeResponse:
+    """Minimal response stand-in exposing only chosen attributes."""
+
+    def __init__(self, status_code=200, headers=None, content=None,
+                 text=None, url=""):
+        self.status_code = status_code
+        self.headers = headers or {}
+        self.url = url
+        if content is not None:
+            self.content = content
+        if text is not None:
+            self.text = text
+
+
+class EncodingAndLinkTests(unittest.TestCase):
+    def test_detect_encoding_strips_quoted_charset_header(self):
+        resp = _FakeResponse(
+            headers={"Content-Type": 'text/xml; charset="GBK"'},
+            content=b"<rss/>",
+        )
+        self.assertEqual(_detect_encoding(resp).lower(), "gbk")
+
+    def test_detect_encoding_reads_xml_prolog_and_meta_charset(self):
+        prolog = '<?xml version="1.0" encoding="gbk"?><rss/>'.encode("gbk")
+        self.assertEqual(
+            _detect_encoding(_FakeResponse(content=prolog)).lower(), "gbk"
+        )
+        meta = '<html><head><meta charset="gbk"></head></html>'.encode("gbk")
+        self.assertEqual(
+            _detect_encoding(_FakeResponse(content=meta)).lower(), "gbk"
+        )
+        http_meta = (
+            '<html><head><meta http-equiv="Content-Type" '
+            'content="text/html; charset=gb2312"></head></html>'
+        ).encode("gbk")
+        self.assertEqual(
+            _detect_encoding(_FakeResponse(content=http_meta)).lower(),
+            "gb2312",
+        )
+
+    def test_gbk_xml_feed_decodes_without_replacement_chars(self):
+        xml = (
+            '<?xml version="1.0" encoding="gbk"?>'
+            '<rss version="2.0"><channel><title>测试</title>'
+            "<item><title>中文标题</title>"
+            "<link>https://example.com/gbk</link><guid>g1</guid></item>"
+            "</channel></rss>"
+        )
+        resp = _FakeResponse(
+            headers={"Content-Type": "application/xml"},
+            content=xml.encode("gbk"),
+        )
+        with mock.patch("src.fetcher._request_with_retry", return_value=resp):
+            result = fetch_feed(FEED, keep_days=3650)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["entries"][0]["title"], "中文标题")
+        self.assertNotIn("\ufffd", result["entries"][0]["title"])
+
+    def test_utf8_feed_decodes_without_replacement_chars(self):
+        body = _rss([
+            {"title": "中文标题", "link": "https://example.com/u8",
+             "published": "Sun, 15 Jun 2025 12:30:00 GMT"},
+        ])
+        resp = _FakeResponse(
+            headers={"Content-Type": "application/rss+xml"},
+            content=body.encode("utf-8"),
+        )
+        with mock.patch("src.fetcher._request_with_retry", return_value=resp):
+            result = fetch_feed(FEED, keep_days=3650)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["entries"][0]["title"], "中文标题")
+        self.assertNotIn("\ufffd", result["entries"][0]["title"])
+
+    def test_fake_response_with_only_text_or_only_content_works(self):
+        body = _rss([
+            {"title": "plain", "link": "https://example.com/plain",
+             "published": "Sun, 15 Jun 2025 12:30:00 GMT"},
+        ])
+        for resp in (
+            _FakeResponse(text=body),
+            _FakeResponse(content=body.encode("utf-8")),
+        ):
+            with mock.patch("src.fetcher._request_with_retry", return_value=resp):
+                result = fetch_feed(FEED, keep_days=3650)
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual(result["entries"][0]["link"], "https://example.com/plain")
+
+    def test_relative_links_resolved_against_site_url(self):
+        body = _rss([
+            {"title": "rel", "link": "post/1"},
+            {"title": "root", "link": "/other"},
+        ])
+        feed = {
+            "xml_url": "https://example.com/blog/feed.xml",
+            "html_url": "https://example.com/blog/",
+            "title": "Test",
+            "category": "tech",
+        }
+        with mock.patch("src.fetcher._request_with_retry", return_value=_response(200, body=body)):
+            result = fetch_feed(feed, keep_days=3650)
+        links = [e["link"] for e in result["entries"]]
+        self.assertEqual(
+            links,
+            ["https://example.com/blog/post/1", "https://example.com/other"],
+        )
+        self.assertIn("link:example.com/blog/post/1", article_keys(result["entries"][0]))
+
+    def test_relative_links_fall_back_to_feed_url(self):
+        body = _rss([{"title": "rel", "link": "post/1"}])
+        feed = {"xml_url": "https://example.com/blog/feed.xml", "title": "Test"}
+        with mock.patch("src.fetcher._request_with_retry", return_value=_response(200, body=body)):
+            result = fetch_feed(feed, keep_days=3650)
+        self.assertEqual(
+            result["entries"][0]["link"],
+            "https://example.com/blog/post/1",
+        )
+
+
+class RawDateFallbackTests(unittest.TestCase):
+    def test_raw_rfc822_and_iso_fallbacks(self):
+        now = datetime(2025, 6, 20, tzinfo=timezone.utc)
+        self.assertEqual(
+            _parse_entry_published(
+                {"published": "Sun, 15 Jun 2025 12:30:00 GMT"}, now
+            ),
+            "2025-06-15T12:30:00Z",
+        )
+        self.assertEqual(
+            _parse_entry_published(
+                {"published": "2025-06-15T12:30:00Z"}, now
+            ),
+            "2025-06-15T12:30:00Z",
+        )
+        self.assertEqual(
+            _parse_entry_published(
+                {"updated": "2025-06-15T12:30:00+08:00"}, now
+            ),
+            "2025-06-15T04:30:00Z",
+        )
+        # Invalid *_parsed falls back to a valid raw date string.
+        self.assertEqual(
+            _parse_entry_published(
+                {
+                    "published_parsed": (1, 1, 1, 0, 0, 0, 0, 0, 0),
+                    "published": "2025-06-15T12:30:00Z",
+                },
+                now,
+            ),
+            "2025-06-15T12:30:00Z",
+        )
+
+    def test_raw_dates_reject_pre_1990_and_future(self):
+        now = datetime(2025, 6, 20, tzinfo=timezone.utc)
+        self.assertEqual(
+            _parse_entry_published(
+                {"published": "Mon, 01 Jan 0001 00:00:00 GMT"}, now
+            ),
+            "",
+        )
+        self.assertEqual(
+            _parse_entry_published(
+                {"published": "1990-01-01T00:00:00Z"}, now
+            ),
+            "1990-01-01T00:00:00Z",
+        )
+        self.assertEqual(
+            _parse_entry_published(
+                {"published": "Mon, 01 Jan 1999 00:00:00 GMT"}, now
+            ),
+            "1999-01-01T00:00:00Z",
+        )
+        self.assertEqual(
+            _parse_entry_published(
+                {"published": "2025-07-20T00:00:00Z"}, now
+            ),
+            "",
+        )
+
+
+class EntryFilteringTests(unittest.TestCase):
+    def test_max_entries_applied_after_known_filter(self):
+        items = [
+            {"title": "known-newest", "link": "https://example.com/1",
+             "published": "Fri, 03 Jan 2025 00:00:00 GMT"},
+            {"title": "unseen-newer", "link": "https://example.com/2",
+             "published": "Thu, 02 Jan 2025 00:00:00 GMT"},
+            {"title": "unseen-older", "link": "https://example.com/3",
+             "published": "Wed, 01 Jan 2025 00:00:00 GMT"},
+        ]
+        known = set(article_keys({"link": "https://example.com/1"}))
+        body = _rss(items)
+        with mock.patch("src.fetcher._request_with_retry", return_value=_response(200, body=body)):
+            result = fetch_feed(
+                FEED,
+                keep_days=3650,
+                max_entries_per_feed=2,
+                known_keys=known,
+            )
+        self.assertEqual(
+            [e["title"] for e in result["entries"]],
+            ["unseen-newer", "unseen-older"],
+        )
+
+    def test_duplicate_link_or_guid_within_feed_deduped_before_cap(self):
+        items = [
+            {"title": "dup-newer", "link": "https://example.com/dup",
+             "guid": "g1", "published": "Sun, 05 Jan 2025 00:00:00 GMT"},
+            {"title": "dup-older", "link": "https://example.com/dup",
+             "guid": "g2", "published": "Sat, 04 Jan 2025 00:00:00 GMT"},
+            {"title": "same-guid", "link": "https://example.com/other",
+             "guid": "g1", "published": "Fri, 03 Jan 2025 00:00:00 GMT"},
+            {"title": "unique", "link": "https://example.com/u",
+             "guid": "g3", "published": "Wed, 01 Jan 2025 00:00:00 GMT"},
+        ]
+        body = _rss(items)
+        with mock.patch("src.fetcher._request_with_retry", return_value=_response(200, body=body)):
+            result = fetch_feed(FEED, keep_days=3650, max_entries_per_feed=2)
+        self.assertEqual(
+            [e["title"] for e in result["entries"]],
+            ["dup-newer", "unique"],
+        )
+
+    def test_undated_entries_are_capped(self):
+        items = [
+            {"title": f"u{i}", "link": f"https://example.com/u{i}"}
+            for i in range(fetcher.MAX_UNDATED_ENTRIES + 5)
+        ]
+        body = _rss(items)
+        with mock.patch("src.fetcher._request_with_retry", return_value=_response(200, body=body)):
+            result = fetch_feed(FEED, keep_days=7)
+        self.assertEqual(len(result["entries"]), fetcher.MAX_UNDATED_ENTRIES)
+
+    def test_response_without_validators_removes_stale_conditionals(self):
+        body = _rss([{"title": "x", "link": "https://example.com/x"}])
+        feed_state = {
+            "etag": '"old"',
+            "last_modified": "Tue, 31 Dec 2024 00:00:00 GMT",
+        }
+        resp = _response(200, body=body)
+        with mock.patch("src.fetcher._request_with_retry", return_value=resp):
+            result = fetch_feed(FEED, feed_state=feed_state)
+        self.assertEqual(result["status"], "ok")
+        self.assertNotIn("etag", feed_state)
+        self.assertNotIn("last_modified", feed_state)
+
+    def test_response_with_partial_validators_updates_only_present(self):
+        body = _rss([{"title": "x", "link": "https://example.com/x"}])
+        feed_state = {
+            "etag": '"old"',
+            "last_modified": "Tue, 31 Dec 2024 00:00:00 GMT",
+        }
+        resp = _response(200, {"ETag": '"new"'}, body=body)
+        with mock.patch("src.fetcher._request_with_retry", return_value=resp):
+            fetch_feed(FEED, feed_state=feed_state)
+        self.assertEqual(feed_state["etag"], '"new"')
+        self.assertNotIn("last_modified", feed_state)
+
+
+class FetchAllOrderingAndDeadlineTests(unittest.TestCase):
+    def test_results_follow_input_order_despite_completion_order(self):
+        import threading
+
+        feeds = [
+            {"xml_url": "https://slow.example/feed", "title": "slow", "category": "t"},
+            {"xml_url": "https://fast.example/feed", "title": "fast", "category": "t"},
+        ]
+        fast_done = threading.Event()
+
+        def fake_fetch(f, *args, **kwargs):
+            if "slow" in f["xml_url"]:
+                fast_done.wait(timeout=1.0)
+                time.sleep(0.02)
+            else:
+                fast_done.set()
+            return {
+                "feed": f,
+                "status": "ok",
+                "entries": [],
+                "fetched_at": "now",
+            }
+
+        with mock.patch("src.fetcher.fetch_feed", side_effect=fake_fetch):
+            results = fetcher.fetch_all_feeds(feeds, max_workers=2)
+        self.assertEqual(
+            [r["feed"]["xml_url"] for r in results],
+            [f["xml_url"] for f in feeds],
+        )
+
+    def test_deadline_exceeded_returns_errors_without_fetching(self):
+        feeds = [
+            {"xml_url": "https://a.example/1", "title": "a", "category": "t"},
+            {"xml_url": "https://a.example/2", "title": "b", "category": "t"},
+        ]
+        with mock.patch("src.fetcher.fetch_feed") as fetch:
+            results = fetcher.fetch_all_feeds(feeds, deadline_seconds=0)
+        fetch.assert_not_called()
+        self.assertEqual(len(results), 2)
+        for r in results:
+            self.assertEqual(r["status"], "error")
+            self.assertEqual(r["error"], "fetch deadline exceeded")
+
+    def test_future_deadline_still_fetches(self):
+        result = {
+            "feed": FEED,
+            "status": "ok",
+            "entries": [],
+            "fetched_at": "now",
+        }
+        with mock.patch("src.fetcher.fetch_feed", return_value=result) as fetch:
+            results = fetcher.fetch_all_feeds([FEED], deadline_seconds=60)
+        fetch.assert_called_once()
+        self.assertEqual(results, [result])
+
+
 class FullTextExtractionTests(unittest.TestCase):
     def _rss_with_descriptions(self, pairs):
         parts = [
@@ -338,7 +662,8 @@ class FullTextExtractionTests(unittest.TestCase):
                 known_keys=known,
             )
         extract.assert_not_called()
-        self.assertNotIn("extracted_markdown", result["entries"][0])
+        # Known entries are filtered out before the per-feed cap/full-text pass.
+        self.assertEqual(result["entries"], [])
 
     def test_full_text_per_feed_cap(self):
         body = self._rss_with_descriptions([

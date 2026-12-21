@@ -1,5 +1,6 @@
 """URL helpers: canonical dedup keys and safety checks for untrusted links."""
 import ipaddress
+import socket
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 TRACKING_PARAMS = {"fbclid", "gclid", "ref", "source", "spm"}
@@ -114,6 +115,19 @@ _INTERNAL_HOSTNAMES = frozenset(
 _INTERNAL_HOST_SUFFIXES = (".localhost", ".local", ".internal")
 
 
+def _is_public_ip(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return not (
+        address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_reserved
+        or address.is_multicast
+        or address.is_unspecified
+    )
+
+
 def is_safe_public_http_url(url: str) -> bool:
     """Whether ``url`` is an http(s) URL pointing at a public internet host.
 
@@ -142,16 +156,22 @@ def is_safe_public_http_url(url: str) -> bool:
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
-        # A regular DNS name; DNS is deliberately not resolved here.
-        return True
+        # ipaddress rejects legacy IPv4 shorthand/octal/hex spellings such as
+        # ``127.1``, ``0177.0.0.1`` and ``0x7f.0.0.1``; inet_aton parses them
+        # without touching DNS, so use it to catch and reject those forms.
+        try:
+            packed = socket.inet_aton(host)
+        except OSError:
+            # A regular DNS name; DNS is deliberately not resolved here.
+            return True
+        try:
+            address = ipaddress.IPv4Address(packed)
+        except ValueError:
+            return False
+        # Only canonical dotted-decimal IPv4 literals are accepted; any
+        # shorthand/octal/hex spelling is ambiguous across resolvers.
+        if str(address) != host:
+            return False
+        return _is_public_ip(address)
 
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-        address = address.ipv4_mapped
-    return not (
-        address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_reserved
-        or address.is_multicast
-        or address.is_unspecified
-    )
+    return _is_public_ip(address)

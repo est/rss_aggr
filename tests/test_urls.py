@@ -50,6 +50,7 @@ class SafePublicHttpUrlTests(unittest.TestCase):
             "http://news.example.org",
             "https://8.8.8.8/feed",
             "https://[2001:4860:4860::8888]/feed",
+            "https://Example.COM./feed",
         ):
             self.assertTrue(is_safe_public_http_url(url), url)
 
@@ -57,6 +58,11 @@ class SafePublicHttpUrlTests(unittest.TestCase):
         for url in (
             "http://127.0.0.1/feed",
             "http://127.1.2.3/feed",
+            "http://127.1/feed",
+            "http://0177.0.0.1/feed",
+            "http://0177.1/feed",
+            "http://0x7f.0.0.1/feed",
+            "http://0x7f.1/feed",
             "http://10.0.0.5/feed",
             "http://172.16.0.1/feed",
             "http://192.168.1.10/feed",
@@ -67,15 +73,28 @@ class SafePublicHttpUrlTests(unittest.TestCase):
             "http://[::ffff:127.0.0.1]/feed",
             "http://2130706433/feed",
             "http://0x7f000001/feed",
+            "http://127.0.0.1./feed",
+        ):
+            self.assertFalse(is_safe_public_http_url(url), url)
+
+    def test_rejects_non_canonical_ipv4_spellings_even_public(self):
+        for url in (
+            "http://8.8.8/feed",
+            "http://0x08080808/feed",
+            "http://134744072/feed",
+            "http://001.002.003.004/feed",
         ):
             self.assertFalse(is_safe_public_http_url(url), url)
 
     def test_rejects_internal_hostnames(self):
         for url in (
             "http://localhost/feed",
+            "http://LOCALHOST/feed",
+            "http://localhost./feed",
             "http://localhost.localdomain/feed",
             "http://printer.local/feed",
             "http://metadata.google.internal/computeMetadata/v1/",
+            "http://Metadata.Google.Internal./feed",
             "http://service.internal/feed",
         ):
             self.assertFalse(is_safe_public_http_url(url), url)

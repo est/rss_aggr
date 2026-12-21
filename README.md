@@ -23,7 +23,7 @@
 | 文章状态 | `article_state.json`（`{"v":1,"articles":[...]}`；`pending` / `classified` / `skipped` / `unclassified`、attempts、归档坐标、`indexed`） | `data` 分支 | `--fetch` / `--classify` / `--cleanup` | 可从 `data` 上一份快照恢复；缺失会强制重抓窗口 |
 | 运行报告 | `status.json` | 不持久化（仅工作区当轮） | `--report` / `--check` | 可随时重新生成 |
 | 热缓存 | `.runtime/`（CI 内部） | Actions cache | workflow | 能丢，丢了从 `data` 冷启动 |
-| 人工摘要 | `output/` | 工作区/cache；旧 `data` 可能残留（下一份快照删除） | `--classify`（仅 AI 开启时） | 能丢，不是归档，也不参与去重 |
+| 人工摘要（遗留） | `output/` | 仅工作区；不再进 cache/data（旧 `data` 残留下一份快照删除） | `--classify`（仅 AI 开启时）/ `--report` | 能丢，不是归档，也不参与去重 |
 | 对外站点 | `_site/` | Pages artifact | `src.render` | 能随时重建 |
 
 - **archive**：按文章发布日期（UTC）写入 `archive/YYYY/MM/DD.md`，append-only，永不修改已有字节。
@@ -34,7 +34,7 @@
 
 > 注意：`feeds.toml` 是订阅源清单（在 `main`），`feeds/` 是每 feed 的索引目录（在 `data`），两者不是一回事。
 
-`output/` 是给人看的摘要表格，派生自文章状态和分类结果；**安全删除**，并且不再是 fetch/classify 的去重依据。它只在工作区/cache，旧 `data` 可能残留历史副本，但新快照不会写入并会删除它。给其他系统消费请读渲染后的 JSON Feed（`_site/feeds/<id>.json`）；JSON 里只有元数据、摘要和归档坐标（`_archive`），没有全文。全文在 `archive/YYYY/MM/DD.md` 和每日页面里；per-feed 页面会按坐标对 `_site/archive/YYYY/MM/DD.md` 发 HTTP Range 请求，只取需要的那一段。不要直接依赖 `data` 分支的文件布局。
+`output/` 是给人看的遗留摘要表格，派生自文章状态和分类结果；**安全删除**，不再参与 fetch/classify 的去重，也不再进入 Actions cache 或新快照（旧 `data` 的残留会在下一份快照删除）。给其他系统消费请读渲染后的 JSON Feed（`_site/feeds/<id>.json`）；JSON 里只有元数据、摘要和归档坐标（`_archive`），没有全文。全文在 `archive/YYYY/MM/DD.md` 和每日页面里；per-feed 页面会按坐标对 `_site/archive/YYYY/MM/DD.md` 发 HTTP Range 请求，只取需要的那一段。不要直接依赖 `data` 分支的文件布局。
 
 页面上的每篇文章都是一个 `<details>` 折叠块：标题就是折叠把手，正文默认收起，点标题展开；每日页还有 “Expand all / Collapse all”。per-feed 页面的正文在展开那一条时才去请求。
 
@@ -123,10 +123,11 @@ min_full_text_chars = 500
 no_full_text_after = 5
 
 [limits]
-max_feeds = 800           # 每轮最多抓多少个源（活跃源约 1548，6 小时一轮 → 实际间隔接近 12 小时）
+max_feeds = 2000          # 每轮最多抓多少个源（应 >= 活跃源数 × 24 / fetch_interval_hours）
 max_articles = 200        # 每轮最多分类多少篇
 max_entries_per_feed = 50 # 单个源每轮最多取多少篇
 max_backlog = 5000        # pending+failed 超过这个数 --check 失败（AI 关闭时只计 failed）
+fetch_deadline_seconds = 1800 # 单轮 fetch 调度预算，避免最坏情况撞上 60 分钟 job 上限
 ```
 
 单篇 feed 的过滤规则可以直接写：
@@ -178,33 +179,34 @@ skip_prompt = "标题以 TIL 开头就设为 skip"
 | 分支 | 内容 | 谁写 |
 |------|------|------|
 | `main` | 代码、配置、文档、workflow | 人 + `sync-feeds` |
-| `data` | `archive/`、`feeds/`、`feed_state.json`、`article_state.json`、`.gitattributes`（旧快照可能残留 `output/`，下一份快照会删除） | 采集 workflow，约每 20 小时最多一次普通 commit |
+| `data` | `archive/`、`feeds/`、`feed_state.json`、`article_state.json`、`.gitattributes`（旧快照可能残留 `output/`，下一份快照会删除） | 采集 workflow，距最近 `data: snapshot` ≥20 小时一次普通 commit |
 
 - `data` 是永久归档；`archive/` 和 `feeds/` 只追加。
 - `feed_state.json`（每 feed 的 `last_ok` / `last_attempt` / 失败计数 / `disabled` / `retry_at` / ETag / `is_aggregator` / `short_content_streak`，以及顶层 `last_fetch` / `last_classify`）和 `article_state.json` 每轮整体替换。
 - `status.json` 是 `--report` / `--check` 现算的派生报告，不写入 `data`，也不进 cache；部署时复制为站点上的 `_site/health.json`。
-- Actions cache 保存 `feed_state.json`、`article_state.json`、`archive/`、`feeds/`、`output/`；不含 `status.json`。cache key 为 `rss-runtime-<run_id>-<run_attempt>`，重跑不会命中失败尝试的精确 key。
-- `output/` 是派生摘要；新快照不再写入，并会删除旧快照残留的 `output/`。
+- Actions cache 保存 `feed_state.json`、`article_state.json`、`archive/`、`feeds/`；不含 `status.json` 和 `output/`。cache key 为 `rss-runtime-<run_id>-<run_attempt>`，重跑不会命中失败尝试的精确 key。
+- `output/` 是遗留派生摘要；新快照不写入、cache 不保存，并会删除旧快照残留的 `output/`。
 - `data` 快照节奏按最近的 `data: snapshot ...` commit 计算（约 20 小时）；人工 commit 不会重置计时。`data` 上带 `.gitattributes` 固定 `archive/**/*.md` 和 `feeds/*.jsonl` 的 LF。
 - `state.json` / `articles.json` 只是迁移期旧名：loader 仍能 fallback 读取，`python -m src.migrate_state` 会拆分，下一份 `data` 快照会删除。
 - 每轮 `--fetch` 会按 `feeds.toml` 清理 `feed_state.json` 中已移除的 feed；`skip = true` 的条目会保留。被移除后重新加回的 URL 从干净状态开始。
 - **不需要 `gh-pages`**：GitHub Pages 直接从 Actions artifact 部署。
-- 旧仓库迁移完成后可以删除 `gh-pages`。
+- 旧仓库迁移完成后应删除 `gh-pages`；`src/archive.py` / `scripts/migrate_branches.sh` 等 legacy 工具已移除。
 
 ## GitHub Actions
 
 | Workflow | 触发 | 做什么 |
 |----------|------|--------|
-| `collect.yml` | 每 6 小时 + 手动 | 恢复 cache/data → 抓取 → 清洗归档 → AI 分类（默认 no-op）→ 渲染 → 发布 health.json → 部署 Pages → 保存 cache → 约每 20 小时一次 data 快照 |
-| `sync-feeds.yml` | 每周一 + 手动 | 同步外部源列表，只提交 `feeds.toml` |
+| `collect.yml` | 每 6 小时 + 手动 | 恢复 cache/data → 抓取 → 清洗归档 → AI 分类（默认 no-op）→ 清理 → 报告 → 渲染 → 校验契约（结果写入 health.json）→ 发布 health.json/部署 Pages → 失败时标红 → 保存 cache → 约每 20 小时一次 data 快照 |
+| `sync-feeds.yml` | 每周一 + 手动 | 跑 lint/test 后同步外部源列表，只提交 `feeds.toml`（有源错误时不写文件） |
+| `ci.yml` | push main / PR | 运行 ruff + pytest，避免未测试改动进入 main |
 
-首次运行如果只有旧 `gh-pages`：
+首次运行如果没有 `data` 分支（或 `data` 只有 ADR-016 布局）：
 
-1. 从 `gh-pages` 读取 legacy 的 `state.json` 和 raw `articles.json`（`output/` 只是历史摘要，不参与去重或回填）；
-2. 运行 `python -m src.migrate_state` 把 legacy 状态拆成 `feed_state.json` / `article_state.json`；
-3. 用 `src.backfill` 把旧正文清洗后写入新的 `archive/` 和 `feeds/`；
-4. 成功后再创建 `data` 分支；
-5. 确认页面正常后删除旧 `gh-pages`：
+1. 从 `data` 恢复或从空状态启动（工作流不再读取旧 `gh-pages` 的 state/articles/output）；
+2. 运行 `python -m src.migrate_state` 把 legacy `state.json` / `articles.json` 拆成 `feed_state.json` / `article_state.json`；
+3. 如果 cache 或 `data` 里仍有 raw `articles.json` / `article_state.json` 正文，用 `src.backfill` 清洗后写入新的 `archive/` 和 `feeds/`；
+4. 都没有正文时设置 `RSS_FORCE_FETCH=1` 重新抓取 14 天窗口；
+5. 成功后创建/更新含 `archive/`、`feeds/`、`feed_state.json`、`article_state.json` 的 `data` 分支；确认页面正常后删除旧 `gh-pages`：
 
 ```bash
 git push origin --delete gh-pages
@@ -305,6 +307,8 @@ pip install -r requirements.txt -r requirements-dev.txt
 python3.12 -m pytest -q
 ruff check .
 ```
+
+CI 在 push `main` 和 PR 时运行同样检查（`.github/workflows/ci.yml`）；`sync-feeds` 提交前也会跑 lint/test。
 
 ## 一句话总结
 

@@ -60,6 +60,27 @@ class ClassifyErrorTests(unittest.TestCase):
         self.assertEqual(classify_error("invalid feed document"), ERROR_PARSE)
         self.assertEqual(classify_error("something odd happened"), ERROR_TRANSIENT)
 
+    def test_status_checked_before_parse_error_and_transient_4xx(self):
+        self.assertEqual(classify_error("408 Request Timeout"), ERROR_TRANSIENT)
+        self.assertEqual(classify_error("425 Too Early"), ERROR_TRANSIENT)
+        self.assertEqual(
+            classify_error("500 Server Error: parse error in upstream"), ERROR_TRANSIENT
+        )
+        self.assertEqual(
+            classify_error("404 Not Found: invalid feed document"), ERROR_PERMANENT
+        )
+
+    def test_url_and_redirect_errors_are_permanent(self):
+        for error in (
+            "Invalid URL '/relative': No scheme supplied",
+            "MissingSchema: Invalid URL 'example.com/feed'",
+            "InvalidSchema: No connection adapters were found",
+            "TooManyRedirects: Exceeded 30 redirects.",
+            "Exceeded 30 redirects.",
+            "Maximum number of redirects exceeded",
+        ):
+            self.assertEqual(classify_error(error), ERROR_PERMANENT, error)
+
 
 class MarkOkTests(unittest.TestCase):
     def test_mark_ok_clears_failure_bookkeeping(self):
@@ -162,6 +183,10 @@ class MarkFailedTests(unittest.TestCase):
         info = state["feeds"][url]
         self.assertTrue(info["disabled"])
         self.assertIn("disabled_until", info)
+        until = datetime.fromisoformat(info["disabled_until"])
+        self.assertGreater(until, _now() + timedelta(days=365))
+        # Long quarantine: not auto re-enabled on a later run.
+        self.assertEqual(get_due_feeds([_feed(url)], state, interval_hours=0, max_failures=3), [])
 
     def test_parse_failure_disables_after_max(self):
         state = _empty_state()
@@ -173,6 +198,9 @@ class MarkFailedTests(unittest.TestCase):
         self.assertEqual(due, [])
         self.assertTrue(state["feeds"][url]["disabled"])
         self.assertEqual(state["feeds"][url]["error_kind"], ERROR_PARSE)
+        until = datetime.fromisoformat(state["feeds"][url]["disabled_until"])
+        self.assertGreater(until, _now() + timedelta(days=365))
+        self.assertEqual(get_due_feeds([_feed(url)], state, interval_hours=0, max_failures=3), [])
 
 
 class DueFeedTests(unittest.TestCase):
@@ -223,6 +251,31 @@ class DueFeedTests(unittest.TestCase):
         url = "https://example.com/feed"
         mark_failed(state, url, "timeout")
         self.assertEqual(get_due_feeds([_feed(url)], state, interval_hours=0), [])
+        self.assertEqual(get_due_feeds([_feed(url)], state, interval_hours=12), [])
+
+    def test_elapsed_retry_at_makes_feed_due_without_waiting_interval(self):
+        state = _empty_state()
+        url = "https://example.com/feed"
+        now = _now()
+        state["feeds"][url] = {
+            "last_attempt": (now - timedelta(minutes=5)).isoformat(),
+            "retry_at": (now - timedelta(minutes=1)).isoformat(),
+            "consecutive_failures": 1,
+            "error_kind": ERROR_TRANSIENT,
+        }
+        due = get_due_feeds([_feed(url)], state, interval_hours=12, max_failures=3)
+        self.assertEqual([f["xml_url"] for f in due], [url])
+
+    def test_success_feed_without_retry_at_respects_interval(self):
+        state = _empty_state()
+        url = "https://example.com/feed"
+        mark_ok(state, url)
+        # mark_ok sets last_attempt=now; interval 12h keeps it out of due.
+        self.assertEqual(get_due_feeds([_feed(url)], state, interval_hours=12), [])
+        self.assertEqual(
+            [f["xml_url"] for f in get_due_feeds([_feed(url)], state, interval_hours=0)],
+            [url],
+        )
 
     def test_due_order_puts_oldest_last_attempt_first(self):
         state = _empty_state()

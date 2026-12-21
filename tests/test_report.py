@@ -169,7 +169,9 @@ class BuildStatusTests(unittest.TestCase):
             self.assertTrue(
                 any("without AI" in warning for warning in enabled["warnings"])
             )
-            self.assertEqual(disabled["warnings"], [])
+            self.assertFalse(
+                any("without AI" in warning for warning in disabled["warnings"])
+            )
 
     def test_last_fetch_fallback_ignores_failed_attempts(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -241,7 +243,7 @@ class CheckStatusTests(unittest.TestCase):
 
     def test_reports_missing_index_when_classified_articles_exist(self):
         status = {
-            "feeds": {"total": 0},
+            "feeds": {"total": 1},
             "articles": {"pending": 0, "classified": 3},
             "output": {"index_exists": False},
             "last_fetch": _iso(0),
@@ -285,6 +287,47 @@ class CheckStatusTests(unittest.TestCase):
         self.assertEqual(len(violations), 1)
         self.assertIn("backlog", violations[0])
         self.assertIn("20 failed", violations[0])
+
+
+    def test_empty_feed_state_is_a_violation(self):
+        status = {
+            "feeds": {"total": 0},
+            "articles": {"pending": 0, "classified": 0},
+            "output": {"index_exists": True},
+            "last_fetch": _iso(0),
+            "last_classify": _iso(0),
+        }
+        violations = check_status(status)
+        self.assertEqual(len(violations), 1)
+        self.assertIn("empty", violations[0])
+
+    def test_failing_ratio_and_dead_feed_warnings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "output"
+            data_dir.mkdir()
+            (data_dir / "index.md").write_text("# index\n", encoding="utf-8")
+            feed_state_path = root / "feed_state.json"
+            article_state_path = root / "article_state.json"
+            feeds = {
+                f"https://f{i}.com/feed": {"last_ok": _iso(0), "last_attempt": _iso(0)}
+                for i in range(8)
+            }
+            for i in range(2):
+                feeds[f"https://bad{i}.com/feed"] = {
+                    "consecutive_failures": 1,
+                    "last_attempt": _iso(0),
+                    "error_kind": "permanent",
+                }
+            save_state({"feeds": feeds}, str(feed_state_path))
+            save_articles([], str(article_state_path))
+            status = build_status(
+                data_dir=str(data_dir),
+                feed_state_path=str(feed_state_path),
+                article_state_path=str(article_state_path),
+            )
+            self.assertTrue(any("failing" in w for w in status["warnings"]))
+            self.assertTrue(any("permanent/parse" in w for w in status["warnings"]))
 
 
 class WriteStatusTests(unittest.TestCase):

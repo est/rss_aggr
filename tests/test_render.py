@@ -1,7 +1,9 @@
+import html
 import json
+from urllib.parse import quote
 
 from src.md_archive import append_articles, append_feed_annotation, append_feed_record
-from src.render import render_site
+from src.render import FEED_JS, render_site
 
 
 def _meta(**overrides):
@@ -438,3 +440,361 @@ def test_guidless_record_anchor_matches_json_item_id(tmp_path):
     data = json.loads((site / "feeds" / "feed-1.json").read_text(encoding="utf-8"))
     assert data["items"][0]["id"] == anchor
     assert data["items"][0]["_daily_url"].endswith(f"#{anchor}")
+
+
+def test_guidless_skip_annotation_hides_daily_archive_and_json_feed(tmp_path):
+    records = append_articles(
+        str(tmp_path),
+        [
+            (
+                _meta(guid="", link="https://example.com/guidless", title="Guidless item"),
+                "# Guidless\n\nSecret guidless body.\n",
+            )
+        ],
+    )
+    feeds = tmp_path / "feeds"
+    append_feed_record(str(feeds), _feed_meta(), records[0])
+    append_feed_annotation(
+        str(feeds),
+        _feed_meta(),
+        {
+            "guid": "",
+            "file": records[0]["file"],
+            "offset": records[0]["offset"],
+            "category": "Skip",
+            "summary": "Should not appear",
+            "score": 0,
+            "classified_at": "2026-05-04T00:00:00Z",
+        },
+    )
+
+    site = tmp_path / "_site"
+    summary = render_site(site, tmp_path / "archive", tmp_path / "feeds")
+    assert summary == {"days": 1, "articles": 0, "feeds": 1}
+
+    daily = (site / "2026" / "05" / "01.html").read_text(encoding="utf-8")
+    assert "Guidless item" not in daily
+    assert "Secret guidless body" not in daily
+    assert f'id="article-{records[0]["offset"]}"' not in daily
+
+    raw_copy = (site / "archive" / "2026" / "05" / "01.md").read_text(
+        encoding="utf-8"
+    )
+    assert "Guidless item" not in raw_copy
+    assert "Secret guidless body" not in raw_copy
+
+    data = json.loads((site / "feeds" / "feed-1.json").read_text(encoding="utf-8"))
+    assert data["items"] == []
+
+
+def test_guidless_annotation_without_offset_falls_back_to_file_and_feed(tmp_path):
+    records = append_articles(
+        str(tmp_path),
+        [
+            (
+                _meta(guid="", link="https://example.com/one", title="One"),
+                "Body one.\n",
+            ),
+            (
+                _meta(guid="", link="https://example.com/two", title="Two"),
+                "Body two.\n",
+            ),
+        ],
+    )
+    feeds = tmp_path / "feeds"
+    for record in records:
+        append_feed_record(str(feeds), _feed_meta(), record)
+    append_feed_annotation(
+        str(feeds),
+        _feed_meta(),
+        {
+            "guid": "",
+            "file": records[0]["file"],
+            "offset": None,
+            "category": "Skip",
+            "classified_at": "2026-05-04T00:00:00Z",
+        },
+    )
+
+    site = tmp_path / "_site"
+    summary = render_site(site, tmp_path / "archive", tmp_path / "feeds")
+    assert summary == {"days": 1, "articles": 0, "feeds": 1}
+
+
+def test_skip_in_one_feed_does_not_hide_same_guid_in_another(tmp_path):
+    records = append_articles(
+        str(tmp_path),
+        [
+            (
+                _meta(
+                    guid="shared-guid",
+                    feed_id="feed-1",
+                    link="https://example.com/one",
+                    title="Feed one version",
+                ),
+                "Feed one body.\n",
+            ),
+            (
+                _meta(
+                    guid="shared-guid",
+                    feed_id="feed-2",
+                    feed_url="https://other.example/feed.xml",
+                    site_url="https://other.example",
+                    link="https://other.example/two",
+                    title="Feed two version",
+                ),
+                "Feed two body.\n",
+            ),
+        ],
+    )
+    feeds = tmp_path / "feeds"
+    feed_one = _feed_meta(
+        feed_id="feed-1",
+        feed_url="https://example.com/feed.xml",
+        site_url="https://example.com",
+        title="Feed One",
+    )
+    feed_two = _feed_meta(
+        feed_id="feed-2",
+        feed_url="https://other.example/feed.xml",
+        site_url="https://other.example",
+        title="Feed Two",
+    )
+    append_feed_record(str(feeds), feed_one, records[0])
+    append_feed_record(str(feeds), feed_two, records[1])
+    append_feed_annotation(
+        str(feeds),
+        feed_one,
+        {
+            "guid": "shared-guid",
+            "file": records[0]["file"],
+            "offset": records[0]["offset"],
+            "category": "Skip",
+            "classified_at": "2026-05-04T00:00:00Z",
+        },
+    )
+
+    site = tmp_path / "_site"
+    summary = render_site(site, tmp_path / "archive", tmp_path / "feeds")
+    assert summary == {"days": 1, "articles": 1, "feeds": 2}
+
+    daily = (site / "2026" / "05" / "01.html").read_text(encoding="utf-8")
+    assert "Feed one version" not in daily
+    assert "Feed one body" not in daily
+    assert "Feed two version" in daily
+    assert daily.count('id="shared-guid"') == 1
+
+    raw_copy = (site / "archive" / "2026" / "05" / "01.md").read_text(
+        encoding="utf-8"
+    )
+    assert "Feed one body" not in raw_copy
+    assert "Feed two body" in raw_copy
+
+    feed_one_data = json.loads(
+        (site / "feeds" / "feed-1.json").read_text(encoding="utf-8")
+    )
+    feed_two_data = json.loads(
+        (site / "feeds" / "feed-2.json").read_text(encoding="utf-8")
+    )
+    assert feed_one_data["items"] == []
+    assert {item["id"] for item in feed_two_data["items"]} == {"shared-guid"}
+
+
+def test_plain_text_removes_entity_encoded_markup_from_json_feed(tmp_path):
+    records = append_articles(
+        str(tmp_path),
+        [
+            (
+                _meta(
+                    guid="guid-encoded",
+                    title=(
+                        "2 &lt; 3 &amp; &lt;b&gt;bold&lt;/b&gt; "
+                        "&lt;script&gt;alert(1)&lt;/script&gt;done"
+                    ),
+                ),
+                "Body.\n",
+            )
+        ],
+    )
+    feeds = tmp_path / "feeds"
+    append_feed_record(str(feeds), _feed_meta(), records[0])
+    append_feed_annotation(
+        str(feeds),
+        _feed_meta(),
+        {
+            "guid": "guid-encoded",
+            "file": records[0]["file"],
+            "offset": records[0]["offset"],
+            "category": "&lt;b&gt;Tech&lt;/b&gt;",
+            "summary": (
+                "&lt;b&gt;Summary&lt;/b&gt; "
+                "&lt;script&gt;bad()&lt;/script&gt;ok"
+            ),
+            "score": 5,
+            "classified_at": "2026-05-04T00:00:00Z",
+        },
+    )
+
+    site = tmp_path / "_site"
+    render_site(site, tmp_path / "archive", tmp_path / "feeds")
+    json_path = site / "feeds" / "feed-1.json"
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    item = data["items"][0]
+    assert item["title"] == "2 < 3 & bold done"
+    assert item["summary"] == "Summary ok"
+    assert item["content_text"] == "Summary ok"
+    assert item["tags"] == ["Tech"]
+    for value in (item["title"], item["summary"], item["content_text"]):
+        assert "<script" not in value.lower()
+        assert "<b>" not in value
+        assert "</" not in value
+    json_text = json_path.read_text(encoding="utf-8").lower()
+    assert "<script" not in json_text
+    assert "<b>" not in json_text
+
+
+def test_item_id_matches_anchor_for_guid_with_special_characters(tmp_path):
+    guid = 'guid&<>"\'\u00e9'
+    records = append_articles(
+        str(tmp_path),
+        [(_meta(guid=guid, title="Special", link=""), "Body.\n")],
+    )
+    feeds = tmp_path / "feeds"
+    append_feed_record(str(feeds), _feed_meta(), records[0])
+
+    site = tmp_path / "_site"
+    render_site(site, tmp_path / "archive", tmp_path / "feeds")
+
+    daily = (site / "2026" / "05" / "01.html").read_text(encoding="utf-8")
+    assert f'id="{html.escape(guid, quote=True)}"' in daily
+
+    data = json.loads((site / "feeds" / "feed-1.json").read_text(encoding="utf-8"))
+    item = data["items"][0]
+    assert item["id"] == guid
+    assert item["_daily_url"].endswith("#" + quote(guid, safe=""))
+    # Without base_url, relative URLs are not emitted as JSON Feed item urls.
+    assert "url" not in item
+
+
+def test_json_feed_item_urls_require_absolute_or_base_url(tmp_path):
+    records = append_articles(
+        str(tmp_path),
+        [
+            (
+                _meta(
+                    guid="abs",
+                    link="https://example.com/abs",
+                    title="Absolute",
+                    published="2026-05-01T10:00:00Z",
+                ),
+                "Body abs.\n",
+            ),
+            (
+                _meta(
+                    guid="rel",
+                    link="posts/relative",
+                    title="Relative",
+                    published="2026-05-01T11:00:00Z",
+                ),
+                "Body rel.\n",
+            ),
+            (
+                _meta(
+                    guid="nolink",
+                    link="",
+                    title="No link",
+                    published="2026-05-01T12:00:00Z",
+                ),
+                "Body nolink.\n",
+            ),
+        ],
+    )
+    feeds = tmp_path / "feeds"
+    for record in records:
+        append_feed_record(str(feeds), _feed_meta(), record)
+
+    plain_site = tmp_path / "_site_plain"
+    render_site(plain_site, tmp_path / "archive", tmp_path / "feeds")
+    plain_items = {
+        item["id"]: item
+        for item in json.loads(
+            (plain_site / "feeds" / "feed-1.json").read_text(encoding="utf-8")
+        )["items"]
+    }
+    assert plain_items["abs"]["url"] == "https://example.com/abs"
+    assert "url" not in plain_items["rel"]
+    assert "url" not in plain_items["nolink"]
+
+    base_site = tmp_path / "_site_base"
+    render_site(
+        base_site,
+        tmp_path / "archive",
+        tmp_path / "feeds",
+        base_url="https://aggregator.example/",
+    )
+    base_items = {
+        item["id"]: item
+        for item in json.loads(
+            (base_site / "feeds" / "feed-1.json").read_text(encoding="utf-8")
+        )["items"]
+    }
+    assert base_items["abs"]["url"] == "https://example.com/abs"
+    assert base_items["rel"]["url"] == "https://aggregator.example/posts/relative"
+    assert base_items["nolink"]["url"].startswith(
+        "https://aggregator.example/2026/05/01.html#"
+    )
+
+
+def test_feed_js_range_fetch_reuses_full_response_and_validates_checksum(tmp_path):
+    _build_archive(tmp_path)
+    site = tmp_path / "_site"
+    render_site(site, tmp_path / "archive", tmp_path / "feeds")
+    feed_js = (site / "assets" / "feed.js").read_text(encoding="utf-8")
+    assert feed_js == FEED_JS
+
+    start = feed_js.index("const fetchBytes =")
+    end = feed_js.index("const fetchFullSlice =", start)
+    fetch_bytes = feed_js[start:end]
+
+    assert "response.status === 206" in fetch_bytes
+    assert "Content-Range" in fetch_bytes
+    # One Range request plus at most one full-file request after a 416. A 200
+    # response is sliced directly instead of fetching the archive again.
+    assert fetch_bytes.count("fetch(url") == 2
+    assert "await (await fetch(url))" not in fetch_bytes
+    assert "response.arrayBuffer()" in fetch_bytes
+    assert "fetchFullSlice(url" in feed_js
+    assert "archive checksum mismatch" in feed_js
+    assert feed_js.count("bytes = await fetchFullSlice(url") == 1
+
+
+def test_site_cleaning_removes_stale_outputs_but_keeps_unrelated_files(tmp_path):
+    _build_archive(tmp_path)
+    site = tmp_path / "_site"
+    render_site(site, tmp_path / "archive", tmp_path / "feeds")
+
+    # Simulate stale generated output from an older render plus unrelated files.
+    stale_year = site / "2025" / "12" / "31.html"
+    stale_year.parent.mkdir(parents=True, exist_ok=True)
+    stale_year.write_text("stale day", encoding="utf-8")
+    (site / "feeds" / "old-feed.html").write_text("stale feed", encoding="utf-8")
+    (site / "feeds" / "old-feed.json").write_text("stale json", encoding="utf-8")
+    stale_md = site / "archive" / "2025" / "12" / "31.md"
+    stale_md.parent.mkdir(parents=True, exist_ok=True)
+    stale_md.write_text("stale markdown", encoding="utf-8")
+    (site / "assets" / "stale.js").write_text("stale script", encoding="utf-8")
+    (site / "health.json").write_text('{"ok": true}\n', encoding="utf-8")
+    (site / "notes.txt").write_text("keep me\n", encoding="utf-8")
+
+    render_site(site, tmp_path / "archive", tmp_path / "feeds")
+
+    assert not (site / "2025").exists()
+    assert not (site / "feeds" / "old-feed.html").exists()
+    assert not (site / "feeds" / "old-feed.json").exists()
+    assert not (site / "archive" / "2025").exists()
+    assert not (site / "assets" / "stale.js").exists()
+    assert (site / "health.json").read_text(encoding="utf-8") == '{"ok": true}\n'
+    assert (site / "notes.txt").read_text(encoding="utf-8") == "keep me\n"
+    assert (site / "index.html").is_file()
+    assert (site / "feeds" / "feed-1.json").is_file()
+    assert (site / "assets" / "feed.js").is_file()

@@ -134,8 +134,8 @@ class SyncTests(unittest.TestCase):
                     "warnings": [],
                 },
             )
-            data = tomllib.loads(feeds_path.read_text(encoding="utf-8"))
-            self.assertEqual(data["category"][0]["feed"][0]["url"], "https://good.example/feed")
+            # Partial syncs must not write feeds.toml when any source failed.
+            self.assertFalse(feeds_path.exists())
 
     def test_invalid_feed_and_site_urls_are_skipped_and_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -192,6 +192,76 @@ class SyncTests(unittest.TestCase):
                     "warnings": [],
                 },
             )
+
+
+    def test_appends_new_feeds_without_losing_comments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sources = Path(tmp) / "sources.toml"
+            feeds_path = Path(tmp) / "feeds.toml"
+            self._write_sources(sources, ["list"])
+            feeds_path.write_text(
+                "# keep this comment\n"
+                "[[category]]\n"
+                'name = "Blogs"\n'
+                "[[category.feed]]\n"
+                'title = "Old"\n'
+                'url = "https://old.example/feed"\n'
+                'site = "https://old.example"\n',
+                encoding="utf-8",
+            )
+            imported = [{
+                "title": "New",
+                "url": "https://new.example/feed",
+                "site": "https://new.example",
+                "source_category": "",
+            }]
+            with patch("src.sync.parse_remote", return_value=imported):
+                stats = sync(str(sources), str(feeds_path))
+            self.assertEqual(stats["new"], 1)
+            text = feeds_path.read_text(encoding="utf-8")
+            self.assertIn("# keep this comment", text)
+            data = tomllib.loads(text)
+            urls = sorted(
+                f["url"] for cat in data["category"] for f in cat.get("feed", [])
+            )
+            self.assertEqual(
+                urls,
+                ["https://new.example/feed", "https://old.example/feed"],
+            )
+
+
+class SafeFetchTests(unittest.TestCase):
+    def test_rejects_redirect_to_non_public_address(self):
+        class RedirectResponse(_Response):
+            status_code = 302
+            headers = {"Location": "http://127.0.0.1/private.opml"}
+
+            def close(self):
+                return None
+
+        source = {"name": "list", "url": "https://example.com/list.opml"}
+        with patch("src.sync.requests.get", return_value=RedirectResponse(b"")):
+            with self.assertRaises(SyncSourceError) as raised:
+                parse_remote(source)
+        self.assertIn("non-public", str(raised.exception))
+
+    def test_rejects_oversized_source(self):
+        class HugeResponse(_Response):
+            status_code = 200
+            headers = {}
+
+            def iter_content(self, chunk_size=65536):
+                for _ in range(200):
+                    yield b"x" * 65536
+
+            def close(self):
+                return None
+
+        source = {"name": "list", "url": "https://example.com/list.opml"}
+        with patch("src.sync.requests.get", return_value=HugeResponse(b"")):
+            with self.assertRaises(SyncSourceError) as raised:
+                parse_remote(source)
+        self.assertIn("exceeds", str(raised.exception))
 
 
 class SaveFeedsTomlTests(unittest.TestCase):

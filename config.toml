@@ -43,12 +43,13 @@ no_full_text_after = 5
 # Limits: control per-run scope (0 = no limit)
 # max_workers and max_articles are wired into fetch/classify.
 [limits]
-max_feeds = 800          # max feeds to fetch per run (active feeds ~1548; with 6h runs this brings the effective interval closer to 12h)
+max_feeds = 2000         # max feeds to fetch per run (keep >= active feeds * 24 / fetch_interval_hours)
 max_articles = 200       # max articles to classify per run
 max_workers = 10         # parallel fetch workers
 max_entries_per_feed = 50  # cap entries returned per feed (0 = unlimited)
 max_backlog = 5000       # max pending+failed before --check fails (only failed when AI is disabled)
 freshness_hours = 24     # max age of last fetch, and of last classify when AI backlog exists
+fetch_deadline_seconds = 1800  # stop scheduling fetches after this budget (protects the 60m job timeout)
 fetch_interval_hours = 12  # skip feeds fetched within this window
 disable_after_failures = 3 # quarantine permanent/parse errors after N consecutive failures
 

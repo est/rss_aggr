@@ -28,7 +28,13 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Test
+        run: pytest -q
 
       - name: Sync feeds
         run: python -m src.main --sync
@@ -52,6 +58,8 @@ jobs:
           print(f"feeds: {old_count} -> {new_count}")
           if new_count == 0 or (old_count and new_count < old_count * 0.5):
               raise SystemExit("feeds.toml shrank unexpectedly; refusing to commit")
+          if old_count and new_count > old_count * 1.5 + 50:
+              raise SystemExit("feeds.toml grew unexpectedly; refusing to commit")
           PY
 
       - name: Commit feeds.toml
