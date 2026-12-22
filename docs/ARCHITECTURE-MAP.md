@@ -127,6 +127,9 @@ python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
+# 可选：启用 Claude provider 或原文回抓时再安装
+# pip install -r requirements-optional.txt
+
 # 全流程：sync + fetch + classify + cleanup
 python -m src.main
 

@@ -35,7 +35,7 @@ gh run view <run-id> --log-failed
 ```bash
 python3.12 -m venv .venv
 . .venv/bin/activate
-pip install -r requirements.txt -r requirements-dev.txt
+pip install -r requirements.txt -r requirements-optional.txt -r requirements-dev.txt
 ruff check .
 pytest -q
 ```

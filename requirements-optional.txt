@@ -1,0 +1,4 @@
+# Optional features (AI disabled and full_text_mode = "off" by default).
+# Install with: pip install -r requirements-optional.txt
+anthropic>=0.25,<1
+trafilatura>=2.3.1,<3

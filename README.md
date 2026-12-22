@@ -47,6 +47,9 @@ python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
+# 可选：启用 Claude provider 或原文回抓时才需要
+# pip install -r requirements-optional.txt
+
 # 可选：配置 AI（同时在 config.toml 设 [ai] enabled = true）
 export OPENAI_API_KEY=sk-...
 
@@ -359,9 +362,9 @@ AI 默认关闭（`[ai] enabled = false`），此时 `--classify` 是 no-op：
 - 文章仍然会输出标题和链接；
 - `Category / Summary / Score` 为空；
 - 不会产生分类器 warning/error；`status.json` 仍会统计 pending/classified/skipped/unclassified/failed、output 状态和其他非分类 warning，并记录 `ai_enabled: false`；
-- 需要分类时再设 `enabled = true` 并配置 provider/model/key；job 不会因为“AI 没配好”而不产出内容。
+- 需要分类时再设 `enabled = true` 并配置 provider/model/key；job 不会因为“AI 没配好”而不产出内容。使用 `provider = "claude"` 时需额外安装 `requirements-optional.txt`（`collect` workflow 会在检测到该配置时自动安装）。
 - 分类结果为 `skip` 的文章会写入一条 `category=skip` 的 annotation；渲染每日页、feed JSON 和 Range 用的 Markdown 时会隐藏它，但 archive 本身仍保留。
-- 原文回抓默认关闭（`full_text_mode = "off"`）。需要时设为 `"short"`：feed 正文短于 `full_text_min_chars` 的条目会尝试回抓原文（trafilatura），成功则用提取后的 Markdown 覆盖 feed 摘要；失败则保留原内容。单 feed 每轮最多回抓 `full_text_max_per_feed` 条。
+- 原文回抓默认关闭（`full_text_mode = "off"`）。需要时安装 `requirements-optional.txt` 并设为 `"short"`：feed 正文短于 `full_text_min_chars` 的条目会尝试回抓原文（trafilatura），成功则用提取后的 Markdown 覆盖 feed 摘要；失败则保留原内容。单 feed 每轮最多回抓 `full_text_max_per_feed` 条（`collect` workflow 会在检测到 `full_text_mode != "off"` 时自动安装可选依赖）。
 - `skip_no_full_text = true`（默认）时，如果某个 feed 的新文章连续 `no_full_text_after` 篇正文都短于 `min_full_text_chars`，会自动停用该 feed，`disabled_reason` 为 `rss does not provide full text`；以后不再抓取，直到用 `python -m src.feed_state --forget URL` 重新启用。只要有一篇长文就会把连续计数清零。
 
 ## 体积和限制
@@ -375,7 +378,7 @@ AI 默认关闭（`[ai] enabled = false`），此时 `--classify` 是 no-op：
 ## 测试
 
 ```bash
-pip install -r requirements.txt -r requirements-dev.txt
+pip install -r requirements.txt -r requirements-optional.txt -r requirements-dev.txt
 python3.12 -m pytest -q
 ruff check .
 ```

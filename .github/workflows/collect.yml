@@ -34,7 +34,7 @@ jobs:
           cache: pip
 
       - name: Install dependencies
-        run: pip install -r requirements.txt -r requirements-dev.txt
+        run: pip install -r requirements.txt -r requirements-optional.txt -r requirements-dev.txt
 
       - name: Lint
         run: ruff check .
@@ -64,7 +64,27 @@ jobs:
           cache: pip
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: |
+          set -euo pipefail
+          pip install -r requirements.txt
+          # Install optional packages only when config enables features that use them.
+          if python - <<'PY'
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          config = tomllib.loads(Path("config.toml").read_text(encoding="utf-8"))
+          ai = config.get("ai", {})
+          fetch = config.get("fetch", {})
+          needed = (
+              (ai.get("enabled") is True and ai.get("provider") == "claude")
+              or fetch.get("full_text_mode", "off") != "off"
+          )
+          sys.exit(0 if needed else 1)
+          PY
+          then
+            pip install -r requirements-optional.txt
+          fi
 
       # The cache is a hot copy of the durable archive and runtime metadata.
       # It is not the source of truth: the data branch is. A cache miss now
