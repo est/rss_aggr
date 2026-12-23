@@ -25,6 +25,7 @@ from src.feed_state import (
     prune_feeds,
     record_content_lengths,
     record_quality_rejections,
+    record_templated_feed,
     save_state,
     state_summary,
 )
@@ -612,6 +613,83 @@ class QualityRejectionTests(unittest.TestCase):
             )
         )
         self.assertTrue(state["feeds"][url]["disabled"])
+
+
+class TemplatedFeedTests(unittest.TestCase):
+    def test_quarantines_after_two_consecutive_qualifying_runs(self):
+        state = _empty_state()
+        url = "https://templated.example/feed"
+        self.assertFalse(
+            record_templated_feed(
+                state,
+                url,
+                articles=5,
+                template_ratio=0.8,
+                anonymous=True,
+            )
+        )
+        self.assertEqual(state["feeds"][url]["template_feed_streak"], 1)
+        self.assertTrue(
+            record_templated_feed(
+                state,
+                url,
+                articles=6,
+                template_ratio=0.7,
+                all_short=True,
+            )
+        )
+        feed = state["feeds"][url]
+        self.assertTrue(feed["disabled"])
+        self.assertEqual(
+            feed["disabled_reason"], "rss content looks templated or high-volume"
+        )
+        self.assertEqual(feed["error_kind"], "low_quality")
+        self.assertEqual(feed["template_feed_streak"], 0)
+        self.assertNotIn(url, [f["xml_url"] for f in get_due_feeds([_feed(url)], state)])
+
+    def test_non_qualifying_run_resets_streak(self):
+        state = _empty_state()
+        url = "https://mixed.example/feed"
+        record_templated_feed(
+            state, url, articles=5, template_ratio=0.8, anonymous=True
+        )
+        self.assertFalse(
+            record_templated_feed(
+                state,
+                url,
+                articles=5,
+                template_ratio=0.1,
+                anonymous=True,
+            )
+        )
+        self.assertEqual(state["feeds"][url]["template_feed_streak"], 0)
+        self.assertFalse(
+            record_templated_feed(
+                state,
+                url,
+                articles=5,
+                template_ratio=0.8,
+                anonymous=False,
+                all_short=False,
+            )
+        )
+        self.assertFalse(state["feeds"][url].get("disabled", False))
+
+    def test_too_few_articles_does_not_qualify(self):
+        state = _empty_state()
+        url = "https://small.example/feed"
+        self.assertFalse(
+            record_templated_feed(
+                state,
+                url,
+                articles=3,
+                template_ratio=1.0,
+                anonymous=True,
+            )
+        )
+        self.assertEqual(
+            state["feeds"][url].get("template_feed_streak", 0), 0
+        )
 
 
 if __name__ == "__main__":

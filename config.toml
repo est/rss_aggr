@@ -33,6 +33,9 @@ full_text_max_per_feed = 3
 # Filters: deterministic rules (free, fast) + AI prompt (cheap)
 [filter]
 skip_titles = ["weekly digest", "周报", "link list", "newsletter", "周刊", "每日速递", "月报", "monthly", "daily links", "资源汇总", "合集", "值得阅读", "本周推荐", "reading list"]
+# Regex title filters (case-insensitive). Matched in fetch and --curate.
+# Per-feed skip_titles / skip_title_patterns in feeds.toml add to these.
+skip_title_patterns = []
 skip_prompt = "If this article is a news digest, link roundup, personal diary, or off-topic life update, set category to 'skip'. Only classify substantive technical articles, business insights, or thoughtful personal essays."
 # If a feed only ever publishes short excerpts, disable it after N newly
 # archived short bodies. Set skip_no_full_text = false to keep fetching them.
@@ -47,6 +50,13 @@ skip_link_roundups = true
 # Quarantine a feed after this many consecutive filtered entries (when no
 # kept entries arrived in between). Use --forget to re-enable.
 quality_reject_after = 5
+# Conservative templated-feed quarantine: >= template_feed_min_articles new
+# items, template ratio >= template_feed_min_ratio, and every item anonymous
+# or short; quarantine after template_feed_after consecutive qualifying runs.
+template_feed_filter = true
+template_feed_min_articles = 5
+template_feed_min_ratio = 0.6
+template_feed_after = 2
 
 # Limits: control per-run scope (0 = no limit)
 # max_workers and max_articles are wired into fetch/classify.

@@ -1,6 +1,7 @@
 """TOML configuration loading and validation."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 try:
@@ -29,6 +30,22 @@ def _check_str(config: dict, section: str, key: str):
     value = config.get(section, {}).get(key)
     if value is not None and not isinstance(value, str):
         raise ValueError(f"config [{section}] {key} must be a string, got {value!r}")
+
+
+def _check_str_list(config: dict, section: str, key: str):
+    value = config.get(section, {}).get(key)
+    if value is None:
+        return
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise ValueError(f"config [{section}] {key} must be a list of strings")
+
+
+def _check_ratio(config: dict, section: str, key: str):
+    value = config.get(section, {}).get(key)
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        raise ValueError(f"config [{section}] {key} must be a number between 0 and 1, got {value!r}")
 
 
 def validate_config(config: dict) -> dict:
@@ -60,21 +77,33 @@ def validate_config(config: dict) -> dict:
             f"config [fetch] full_text_mode must be off|short|always, got {mode!r}"
         )
 
-    skip_titles = config.get("filter", {}).get("skip_titles")
-    if skip_titles is not None and (
-        not isinstance(skip_titles, list)
-        or any(not isinstance(item, str) for item in skip_titles)
-    ):
-        raise ValueError("config [filter] skip_titles must be a list of strings")
+    _check_str_list(config, "filter", "skip_titles")
+    _check_str_list(config, "filter", "skip_title_patterns")
+    for pattern in config.get("filter", {}).get("skip_title_patterns") or []:
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise ValueError(
+                f"config [filter] skip_title_patterns contains invalid regex "
+                f"{pattern!r}: {exc}"
+            ) from exc
     _check_str(config, "filter", "skip_prompt")
     for key in (
         "skip_no_full_text",
         "quality_filter",
         "skip_link_roundups",
+        "template_feed_filter",
     ):
         _check_bool(config, "filter", key)
-    for key in ("min_full_text_chars", "no_full_text_after", "quality_reject_after"):
+    for key in (
+        "min_full_text_chars",
+        "no_full_text_after",
+        "quality_reject_after",
+        "template_feed_min_articles",
+        "template_feed_after",
+    ):
         _check_int(config, "filter", key, minimum=0)
+    _check_ratio(config, "filter", "template_feed_min_ratio")
 
     for key in (
         "max_feeds",

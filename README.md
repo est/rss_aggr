@@ -123,17 +123,25 @@ full_text_max_per_feed = 3
 
 [filter]
 skip_titles = ["周报", "newsletter", "weekly digest"]
+# 正则标题过滤（大小写不敏感）；fetch 与 --curate 都会使用
+skip_title_patterns = []
 skip_prompt = "如果是新闻汇总、链接合集、个人日记，category 设为 skip"
 # 如果 feed 只输出短摘要，连续 N 篇短正文后自动停用该源
 skip_no_full_text = true
 min_full_text_chars = 500
 no_full_text_after = 5
 # 确定性入库过滤（不依赖 AI）：空正文、导航/归档/搜索页、图片或纯链接存根、
-# 阅读全文/会员预览、严格链接合集；不会仅凭字数隐藏短笔记
+# 阅读全文/会员预览、结构化日报/简报、严格链接合集；不会仅凭字数隐藏短笔记
 quality_filter = true
 skip_link_roundups = true
 # 新条目连续 N 条全部被质量过滤后隔离该源（有合格条目会清零）
 quality_reject_after = 5
+# 保守的模板化源隔离：单轮 >=N 篇、模板标题占比达标，且全部匿名或短正文；
+# 连续 template_feed_after 轮命中后隔离（可用 --forget 恢复）
+template_feed_filter = true
+template_feed_min_articles = 5
+template_feed_min_ratio = 0.6
+template_feed_after = 2
 
 [limits]
 max_feeds = 2000          # 每轮最多尝试多少个源（需覆盖到期的活跃源）
@@ -151,6 +159,9 @@ title = "example"
 url = "https://example.com/rss.xml"
 site = "https://example.com"
 skip_prompt = "标题以 TIL 开头就设为 skip"
+# 单源标题过滤：子串 + 正则（与全局规则叠加）
+skip_titles = ["广告", "sponsored"]
+skip_title_patterns = ["^AD:", "^Promo\\s"]
 ```
 
 ## 归档长什么样
@@ -319,22 +330,39 @@ python -m src.domain_audit --offline
 不依赖 AI 的质量整理分三层：
 
 1. **入库闸门（`[filter] quality_filter = true`）**：`--fetch` 写归档前过滤
-   明确垃圾内容 —— 空正文、短正文的导航/归档/搜索页（标题或 URL 判断）、
-   图片/纯链接存根、1–9 字占位正文（如 `摘要`/`test`）、`[阅读全文]`/
-   会员预览/WP 尾巴、严格链接合集（`skip_link_roundups`）。**不会**按
-   字数一律隐藏短笔记/诗句。
+   明确垃圾内容 —— 空正文；标题子串/正则规则（全局 `[filter] skip_titles`/
+   `skip_title_patterns` + `feeds.toml` 单源 `skip_titles`/
+   `skip_title_patterns`）；短正文的导航/归档/搜索页（按分隔符拆分的标题
+   片段、URL 路径，或正文出现多个个人简介/资源导航/创作支持等标记）；
+   图片/纯链接存根；1–9 字占位正文（如 `摘要`/`test`）；`[阅读全文]`/
+   会员预览/WP 尾巴；结构化日报/简报（`digest`：标题含日报/简报/日期等 +
+   编号列表 + 多链接 + “以下共 N 条/从 N 条中筛选出”等模板句）；以及严格
+   链接合集（`skip_link_roundups`）。**不会**按字数一律隐藏短笔记/诗句。
    连续 `quality_reject_after` 条全部被过滤的源会以
    `disabled_reason = "rss content filtered as low quality"`（`error_kind =
    "low_quality"`）隔离，可用 `src.feed_state --forget URL` 恢复。
-2. **历史清理（`--curate`）**：对已有归档运行同样的规则，给命中文章追加一条
-   `category=skip` 的 feed annotation（append-only、保留原文、可逆），
-   render 会自动从每日页、JSON Feed 和 Range 用的 Markdown 中隐藏它们。
-   命令幂等；workflow 每轮在 classify 后运行 `--curate`。如果之后追加了更新的
-   非 skip annotation（人工/AI 覆盖），curate 不会再把它隐藏回去。
+   短正文闸门在写归档前判断：如果本批让 `skip_no_full_text` 达到
+   `no_full_text_after`，会隔离该源并跳过本批归档，不把刚触发隔离的摘要
+   批次写进归档。
+   模板化高频源另有保守隔离：单轮新条目 ≥ `template_feed_min_articles`、
+   模板标题占比 ≥ `template_feed_min_ratio`，且全部条目匿名或均为短正文，
+   连续 `template_feed_after` 轮命中后以
+   `disabled_reason = "rss content looks templated or high-volume"`
+   （`error_kind = "low_quality"`）长期隔离，并跳过触发当轮归档；可用
+   `template_feed_filter = false` 关闭。
+2. **历史清理（`--curate`）**：对已有归档运行同样的确定性规则，并应用
+   `config.toml [filter]` 的 `skip_titles`/`skip_title_patterns` 与
+   `feeds.toml` 单源标题规则；命中文章
+   追加一条 `category=skip` 的 feed annotation（append-only、保留原文、
+   可逆），render 会自动从每日页、JSON Feed 和 Range 用的 Markdown 中隐藏
+   它们。命令幂等；workflow 每轮在 classify 后运行 `--curate`。如果之后追加
+   了更新的非 skip annotation（人工/AI 覆盖），curate 不会再把它隐藏回去。
 3. **源级审计（`src.quality audit`）**：列出低产源（≥5 篇且 ≥90% 正文
-   <500 字）供人工确认是否在 `feeds.toml` 设 `skip = true`；不会自动改
-   `feeds.toml`。`is_aggregator` 旧状态里可能残留历史误报，每次成功抓取会
-   刷新清除；该标记目前仍不作为隔离依据。
+   <500 字），并输出每源近 24h/7d 篇数、模板标题占比、<200 字短正文占比、
+   商业/推广信号文章数与命中词；`articles_7d >= 5` 且模板占比 ≥25%、短正文
+   占比 ≥60% 或商业信号占比 ≥50% 的源进入 `template_high_volume_feeds`
+   供人工复核（不会自动改 `feeds.toml`）。`is_aggregator` 旧状态里可能残留
+   历史误报，每次成功抓取会刷新清除；该标记目前仍不作为隔离依据。
 
 ### 域名年龄审计（WHOIS，无 AI）
 
@@ -365,7 +393,7 @@ AI 默认关闭（`[ai] enabled = false`），此时 `--classify` 是 no-op：
 - 需要分类时再设 `enabled = true` 并配置 provider/model/key；job 不会因为“AI 没配好”而不产出内容。使用 `provider = "claude"` 时需额外安装 `requirements-optional.txt`（`collect` workflow 会在检测到该配置时自动安装）。
 - 分类结果为 `skip` 的文章会写入一条 `category=skip` 的 annotation；渲染每日页、feed JSON 和 Range 用的 Markdown 时会隐藏它，但 archive 本身仍保留。
 - 原文回抓默认关闭（`full_text_mode = "off"`）。需要时安装 `requirements-optional.txt` 并设为 `"short"`：feed 正文短于 `full_text_min_chars` 的条目会尝试回抓原文（trafilatura），成功则用提取后的 Markdown 覆盖 feed 摘要；失败则保留原内容。单 feed 每轮最多回抓 `full_text_max_per_feed` 条（`collect` workflow 会在检测到 `full_text_mode != "off"` 时自动安装可选依赖）。
-- `skip_no_full_text = true`（默认）时，如果某个 feed 的新文章连续 `no_full_text_after` 篇正文都短于 `min_full_text_chars`，会自动停用该 feed，`disabled_reason` 为 `rss does not provide full text`；以后不再抓取，直到用 `python -m src.feed_state --forget URL` 重新启用。只要有一篇长文就会把连续计数清零。
+- `skip_no_full_text = true`（默认）时，如果某个 feed 的新文章连续 `no_full_text_after` 篇正文都短于 `min_full_text_chars`，会自动停用该 feed（触发阈值的那一批不写归档），`disabled_reason` 为 `rss does not provide full text`；以后不再抓取，直到用 `python -m src.feed_state --forget URL` 重新启用。只要有一篇长文就会把连续计数清零。
 
 ## 体积和限制
 

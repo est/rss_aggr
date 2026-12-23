@@ -9,8 +9,11 @@ from src.quality import (
     assess_article,
     audit_archive,
     body_metrics,
+    commercial_markers,
     curate_archive,
     is_preview_excerpt,
+    is_structured_digest,
+    is_template_title,
     is_utility_page,
     is_utility_url,
 )
@@ -67,6 +70,125 @@ class AssessArticleTests(unittest.TestCase):
         self.assertTrue(is_utility_page("Whatever", "short", "https://a.com/tags/foo"))
         long_body = "substantive body " * 40
         self.assertFalse(is_utility_page("Whatever", long_body, "https://a.com/search/"))
+
+    def test_utility_title_segments_and_body_markers_are_rejected(self):
+        title = "暖暖の小窝｜关于我 · 资源导航 · 创作支持"
+        self.assertTrue(
+            is_utility_page(
+                title,
+                "个人简介 这里是关于我和资源导航。欢迎关注订阅。",
+                "https://nuan.example/about",
+            )
+        )
+        self.assertEqual(
+            assess_article(
+                title,
+                "个人简介 资源导航 创作支持",
+                "https://nuan.example/about",
+            ),
+            "utility_page",
+        )
+        # Longer real pages are still kept despite utility-looking title parts.
+        long_body = "This is a real personal essay with substance. " * 20
+        self.assertIsNone(
+            assess_article(
+                "关于我 · 资源导航",
+                long_body,
+                "https://nuan.example/about",
+            )
+        )
+        self.assertEqual(
+            assess_article(
+                "随便写写",
+                "个人简介 资源导航 创作支持",
+                "https://nuan.example/page",
+            ),
+            "utility_page",
+        )
+
+    def test_title_substring_and_regex_rules_are_rejected(self):
+        body = "A real complete article body with enough prose. " * 5
+        self.assertEqual(
+            assess_article(
+                "Weekly AI Roundup",
+                body,
+                "https://a.com/1",
+                skip_title_patterns=[r"^(?:weekly|daily)\s+ai"],
+            ),
+            "title_rule",
+        )
+        self.assertEqual(
+            assess_article(
+                "Some 周报",
+                body,
+                "https://a.com/1",
+                skip_titles=["周报"],
+            ),
+            "title_rule",
+        )
+        self.assertIsNone(
+            assess_article(
+                "A normal post",
+                body,
+                "https://a.com/1",
+                skip_titles=["周报"],
+                skip_title_patterns=[r"^AD:"],
+            )
+        )
+
+    def test_structured_digest_detection_and_toggle(self):
+        body = (
+            "> 从 226 条内容中筛选出 5 条重要资讯。\n\n"
+            + "\n".join(
+                f"{index}. [News item {index}](https://example.com/{index})"
+                for index in range(1, 7)
+            )
+            + "\n\n"
+            + "补充说明文字。" * 100
+        )
+        self.assertTrue(is_structured_digest("Horizon 简报 · 2026-12-22", body))
+        self.assertEqual(
+            assess_article("Horizon 简报 · 2026-12-22", body, "https://a.com/d"),
+            "digest",
+        )
+        self.assertIsNone(
+            assess_article(
+                "Horizon 简报 · 2026-12-22",
+                body,
+                "https://a.com/d",
+                skip_roundups=False,
+            )
+        )
+        # Without the boilerplate or enough numbered items it is not a digest.
+        self.assertFalse(
+            is_structured_digest(
+                "2026-12-22 随笔",
+                "1. [One](https://a.com/1)\n2. [Two](https://a.com/2)\n"
+                "3. [Three](https://a.com/3)\n4. [Four](https://a.com/4)\n"
+                "5. [Five](https://a.com/5)",
+            )
+        )
+        # Markdown-link headings with escaped numbers (常见博客日报格式).
+        md_digest = "以下共 10 条，2026 年 12 月 22 日日报。\n\n" + "\n".join(
+            f'### [](https://a.com/p#{index} "{index}. 标题"){index}\\. 标题\n'
+            f"[来源](https://a.com/{index})"
+            for index in range(1, 6)
+        )
+        self.assertTrue(
+            is_structured_digest(
+                "电商资讯日报｜2026年12月22日：今日要闻",
+                md_digest,
+            )
+        )
+
+    def test_template_title_and_commercial_helpers(self):
+        self.assertTrue(is_template_title("🆕 WinRust v0.8.8 更新，任务栏能截图"))
+        self.assertTrue(is_template_title("想靠账号接单，前10条发什么？"))
+        self.assertFalse(is_template_title("A normal thoughtful essay"))
+        self.assertEqual(
+            commercial_markers("限时优惠码来袭，使用 discount 领取"),
+            {"限时", "优惠码", "discount"},
+        )
 
     def test_preview_excerpt_markers(self):
         self.assertTrue(
@@ -368,6 +490,107 @@ class CurateArchiveTests(unittest.TestCase):
             self.assertEqual(report["young_high_volume_feed_count"], 1)
             self.assertEqual(
                 report["young_high_volume_feeds"][0]["feed_id"], "feed-1"
+            )
+
+    def test_curate_applies_configured_title_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_root = Path(tmp) / "archive"
+            feeds_dir = Path(tmp) / "feeds"
+            records = md_archive.append_articles(
+                tmp,
+                [
+                    (
+                        _meta(
+                            guid="g-title",
+                            link="https://a.com/digest",
+                            title="AD: Buy something",
+                        ),
+                        "A real body with plenty of prose. " * 20 + "\n",
+                    )
+                ],
+            )
+            md_archive.append_feed_records(feeds_dir, _feed_meta(), records)
+            summary = curate_archive(
+                archive_root,
+                feeds_dir,
+                apply=True,
+                now="2026-12-22T00:00:00Z",
+                skip_titles=["Buy something"],
+                skip_title_patterns=[r"^AD:"],
+            )
+            self.assertEqual(summary["flagged"], 1)
+            self.assertEqual(summary["by_reason"], {"title_rule": 1})
+            self.assertEqual(summary["annotations_written"], 1)
+
+    def test_curate_applies_per_feed_title_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_root = Path(tmp) / "archive"
+            feeds_dir = Path(tmp) / "feeds"
+            records = md_archive.append_articles(
+                tmp,
+                [
+                    (
+                        _meta(
+                            guid="g-feed-rule",
+                            link="https://a.com/post",
+                            title="Per-feed blocked title",
+                        ),
+                        "A real body with plenty of prose. " * 20 + "\n",
+                    )
+                ],
+            )
+            md_archive.append_feed_records(feeds_dir, _feed_meta(), records)
+            summary = curate_archive(
+                archive_root,
+                feeds_dir,
+                apply=False,
+                feed_title_rules={
+                    _feed_meta()["feed_url"]: {
+                        "skip_title_patterns": [r"^Per-feed blocked"]
+                    }
+                },
+            )
+            self.assertEqual(summary["flagged"], 1)
+            self.assertEqual(summary["by_reason"], {"title_rule": 1})
+
+    def test_audit_reports_volume_template_excerpt_and_commercial_metrics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_root = Path(tmp) / "archive"
+            feeds_dir = Path(tmp) / "feeds"
+            records = md_archive.append_articles(
+                tmp,
+                [
+                    (
+                        _meta(
+                            guid=f"g-{index}",
+                            link=f"https://a.com/{index}",
+                            title=f"🆕 Tool v1.{index} 更新",
+                            author="",
+                            published="2026-12-22T06:00:00Z",
+                        ),
+                        ("短正文 优惠码 " * 10) + "\n",
+                    )
+                    for index in range(5)
+                ],
+            )
+            md_archive.append_feed_records(feeds_dir, _feed_meta(), records)
+            report = audit_archive(
+                archive_root,
+                feeds_dir,
+                feeds_config=None,
+                now="2026-12-22T12:00:00Z",
+            )
+            item = report["feeds"][0]
+            self.assertEqual(item["articles_24h"], 5)
+            self.assertEqual(item["articles_7d"], 5)
+            self.assertEqual(item["template_ratio"], 1.0)
+            self.assertEqual(item["excerpt_ratio"], 1.0)
+            self.assertEqual(item["commercial_articles"], 5)
+            self.assertEqual(item["commercial_ratio"], 1.0)
+            self.assertIn("优惠码", item["commercial_markers"])
+            self.assertEqual(report["template_high_volume_feed_count"], 1)
+            self.assertEqual(
+                report["template_high_volume_feeds"][0]["feed_id"], "feed-1"
             )
 
 

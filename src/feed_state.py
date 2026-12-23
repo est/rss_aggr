@@ -329,6 +329,55 @@ def record_content_lengths(
     return False
 
 
+def record_templated_feed(
+    state: dict,
+    url: str,
+    articles: int = 0,
+    template_ratio: float = 0.0,
+    *,
+    anonymous: bool = False,
+    all_short: bool = False,
+    min_articles: int = 5,
+    min_ratio: float = 0.6,
+    max_runs: int = 2,
+    disable_days: int = 3650,
+) -> bool:
+    """Track repeated templated high-volume batches and quarantine the feed.
+
+    A run qualifies when at least ``min_articles`` articles arrived, at least
+    ``min_ratio`` of their titles look templated, and all articles are
+    authorless or short. ``max_runs`` consecutive qualifying runs quarantine
+    the feed for a long period (``--forget`` re-enables it). A non-qualifying
+    run with articles resets the streak.
+    """
+    if articles <= 0:
+        return False
+    feed = _get_feed(state, url)
+    qualifies = (
+        articles >= min_articles
+        and template_ratio >= min_ratio
+        and (anonymous or all_short)
+    )
+    if not qualifies:
+        if feed.get("template_feed_streak"):
+            feed["template_feed_streak"] = 0
+        return False
+
+    streak = int(feed.get("template_feed_streak") or 0) + 1
+    feed["template_feed_streak"] = streak
+    if max_runs > 0 and streak >= max_runs:
+        disable_feed(
+            state,
+            url,
+            "rss content looks templated or high-volume",
+            disabled_until=_now() + timedelta(days=disable_days),
+        )
+        feed["error_kind"] = "low_quality"
+        feed["template_feed_streak"] = 0
+        return True
+    return False
+
+
 def record_quality_rejections(
     state: dict,
     url: str,

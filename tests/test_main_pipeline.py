@@ -15,7 +15,15 @@ from src.article_state import (
     save_articles,
 )
 from src.classifier import ClassifyStats
-from src.main import _storage_paths, step_check, step_classify, step_fetch, step_report, step_sync
+from src.main import (
+    _storage_paths,
+    step_check,
+    step_classify,
+    step_curate,
+    step_fetch,
+    step_report,
+    step_sync,
+)
 
 
 def _fetch_config():
@@ -455,7 +463,116 @@ class FetchStepTests(unittest.TestCase):
             self.assertEqual(
                 feed_state["disabled_reason"], "rss does not provide full text"
             )
+            # The batch that triggered the quarantine must not be archived.
+            self.assertEqual(len(load_articles()), 0)
+            self.assertFalse(Path("archive").exists())
+
+    def test_templated_feed_is_quarantined_after_two_runs_and_skips_batch(self):
+        feed = _feed()
+        config = _fetch_config()
+        config["filter"] = {
+            "skip_titles": [],
+            "quality_filter": False,
+            "template_feed_filter": True,
+            "template_feed_min_articles": 5,
+            "template_feed_min_ratio": 0.6,
+            "template_feed_after": 2,
+        }
+        long_body = "<p>" + "Complete substantive article body. " * 30 + "</p>"
+
+        def entries(prefix):
+            result = []
+            for index in range(5):
+                entry = _entry(
+                    link=f"https://a.com/{prefix}/{index}",
+                    guid=f"{prefix}-{index}",
+                    content=long_body,
+                )
+                entry["title"] = f"【更新】Tool {index} v1.{index}.0 发布"
+                entry["author"] = ""
+                result.append(entry)
+            return result
+
+        results = [
+            [{"feed": feed, "status": "ok", "entries": entries("one")}],
+            [{"feed": feed, "status": "ok", "entries": entries("two")}],
+        ]
+        state = {"feeds": {}}
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            with patch("src.main.load_config", return_value=config), \
+                    patch("src.main.parse_feeds", return_value=[feed]), \
+                    patch("src.main.load_state", return_value=state), \
+                    patch("src.main.save_state"), \
+                    patch("src.main.get_due_feeds", return_value=[feed]), \
+                    patch("src.main.validate_articles_file", return_value="ok"), \
+                    patch("src.fetcher.fetch_all_feeds", side_effect=results):
+                step_fetch()
+                self.assertEqual(len(load_articles()), 5)
+                self.assertEqual(
+                    state["feeds"][feed["xml_url"]]["template_feed_streak"], 1
+                )
+
+                step_fetch()
+
+            feed_state = state["feeds"][feed["xml_url"]]
+            self.assertTrue(feed_state["disabled"])
+            self.assertEqual(
+                feed_state["disabled_reason"],
+                "rss content looks templated or high-volume",
+            )
+            self.assertEqual(feed_state["error_kind"], "low_quality")
+            # The second (quarantined) batch was not archived.
             self.assertEqual(len(load_articles()), 5)
+            feed_id = md_archive.feed_id(
+                feed["xml_url"], feed["html_url"], feed["title"]
+            )
+            header, records = md_archive.read_feed_index(
+                Path("feeds") / f"{feed_id}.jsonl"
+            )
+            self.assertEqual(header["kind"], "feed")
+            self.assertEqual(
+                len([r for r in records if r.get("kind") == "article"]), 5
+            )
+
+    def test_fetch_passes_title_patterns_and_quality_title_rules(self):
+        feed = _feed()
+        config = _fetch_config()
+        config["filter"] = {
+            "skip_titles": ["周报"],
+            "skip_title_patterns": [r"^AD:"],
+            "quality_filter": True,
+        }
+        results = [{"feed": feed, "status": "ok", "entries": []}]
+        with patch("src.main.load_config", return_value=config), \
+                patch("src.main.parse_feeds", return_value=[feed]), \
+                patch("src.main.load_state", return_value={"feeds": {}}), \
+                patch("src.main.save_state"), \
+                patch("src.main.validate_articles_file", return_value="ok"), \
+                patch("src.fetcher.fetch_all_feeds", return_value=results) as fetch_all:
+            step_fetch()
+        self.assertEqual(fetch_all.call_args.kwargs["skip_title_patterns"], [r"^AD:"])
+        self.assertEqual(fetch_all.call_args.kwargs["skip_titles"], ["周报"])
+
+    def test_curate_applies_configured_title_rules(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            _article, _record, feed_meta = _seed_archived()
+            config = _classify_config()
+            config["filter"] = {
+                "skip_titles": [],
+                "skip_title_patterns": [r"^Post$"],
+            }
+            with patch("src.main.load_config", return_value=config):
+                step_curate()
+            _header, records = md_archive.read_feed_index(
+                Path("feeds") / f"{feed_meta['feed_id']}.jsonl"
+            )
+            annotations = [
+                r for r in records
+                if r.get("kind") == "annotation" and r.get("category") == "skip"
+            ]
+            self.assertEqual(len(annotations), 1)
+            self.assertIn("title_rule", annotations[0]["summary"])
 
     def test_stale_aggregator_flag_is_cleared_on_ok_fetch(self):
         feed = _feed()

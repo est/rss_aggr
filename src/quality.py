@@ -18,7 +18,7 @@ import re
 import statistics
 import sys
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -30,6 +30,7 @@ from src.domain_age import (
     is_shared_hosting,
     load_cache,
 )
+from src.urls import canonical_url
 
 # Exact title matches (casefolded) for utility / navigation pages. A match is
 # only treated as junk when the body is short as well (see NAV_MAX_BODY_CHARS),
@@ -49,6 +50,9 @@ NAV_TITLES = frozenset(
         "关于",
         "关于我",
         "关于本站",
+        "个人简介",
+        "资源导航",
+        "创作支持",
         "文章列表",
         "学习网站收藏",
         "redirect",
@@ -69,6 +73,10 @@ NAV_TITLES = frozenset(
     }
 )
 
+# Separators commonly used in site/page titles such as
+# "暖暖の小窝｜关于我 · 资源导航 · 创作支持".
+_TITLE_SPLIT_RE = re.compile(r"\s*[|｜·•—–]\s*|\s*[：:]\s*|\s+-\s+")
+
 # URL segments that identify utility pages when the body is short. Segments
 # like tags/search/page are only meaningful as a path segment; "archives" is
 # checked on the last segment so real posts under /archives/<slug> are kept.
@@ -77,7 +85,19 @@ NAV_LAST_SEGMENTS = frozenset(
 )
 NAV_ANY_SEGMENTS = frozenset({"search", "tag", "tags", "category", "categories", "author", "page"})
 
-NAV_MAX_BODY_CHARS = 200
+NAV_MAX_BODY_CHARS = 400
+
+# Short pages containing at least two distinct navigation/utility markers are
+# treated as utility pages even when their title is not an exact NAV_TITLES
+# match (e.g. an "about" page with title "暖暖の小窝").
+_UTILITY_BODY_MARKER_RE = re.compile(
+    r"(?:个人简介|关于我|关于本站|资源导航|创作支持|友情链接|联系方式|"
+    r"打赏|赞助|站点地图|免责声明|隐私政策|版权声明|留言板|文章归档|"
+    r"\babout(?:\s+me)?\b|\bcontact\b|\bsponsor\b|\bsupport\b|"
+    r"\bsubscribe\b|\bfollow\s+me\b|\bnewsletter\b|\brss\b|"
+    r"\bsitemap\b|\bprivacy\b|\bdisclaimer\b)",
+    re.IGNORECASE,
+)
 STUB_MAX_PROSE_CHARS = 20
 # 1-9 visible characters (e.g. "摘要", "test", "备忘") is never an article.
 TINY_MAX_PROSE_CHARS = 10
@@ -85,6 +105,9 @@ EXCERPT_MAX_PROSE_CHARS = 600
 PAYWALL_MAX_PROSE_CHARS = 800
 WP_TAIL_MAX_REMAINDER_CHARS = 300
 ROUNDUP_MIN_LINKS = 8
+DIGEST_MIN_LINKS = 5
+DIGEST_MIN_NUMBERED = 4
+EXCERPT_SHORT_PROSE_CHARS = 200
 
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\((?:[^()]|\([^()]*\))*\)")
 _MD_LINK_RE = re.compile(r"\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)")
@@ -107,6 +130,48 @@ _PAYWALL_RE = re.compile(
 _WP_TAIL_RE = re.compile(
     r"The post\s+.{0,400}?\s+appeared first on\s+.{0,200}?(?:\.|$)",
     re.IGNORECASE | re.DOTALL,
+)
+
+_DIGEST_TITLE_RE = re.compile(
+    r"(?:简报|日报|周报|月报|早报|晚报|快讯|资讯(?:精选|汇总)?|"
+    r"每日(?:精选|要闻|速递|简报|资讯)|每周(?:精选|要闻|速递|简报|资讯)|"
+    r"weekly|daily|digest|roundup|briefing|newsletter|morning\s+brief|"
+    r"\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2})",
+    re.IGNORECASE,
+)
+_DIGEST_NUMBERED_RE = re.compile(
+    r"(?m)^\s*(?:#{1,6}\s*)?(?:\[[^\]]*\]\([^)]*\)\s*)?"
+    r"(?:\d{1,3}\s*(?:\\?[.、)）])|[一二三四五六七八九十]+[、.])"
+)
+_DIGEST_BOILERPLATE_RE = re.compile(
+    r"(?:从\s*\d+\s*条.{0,30}?筛选|筛选出\s*\d+\s*条|"
+    r"以下共\s*\d+\s*条|共\s*\d+\s*条|"
+    r"条(?:重要|精选|热门)?(?:资讯|新闻|内容)|"
+    r"本(?:期|日|周)(?:简报|日报|周报|精选|导读)|"
+    r"\d+\s*条(?:重要|精选)?(?:资讯|新闻)|"
+    r"today'?s\s+(?:digest|briefing|roundup)|"
+    r"this\s+(?:week|issue)'?s\s+(?:digest|roundup|briefing)|"
+    r"in\s+this\s+(?:issue|digest|briefing))",
+    re.IGNORECASE,
+)
+
+_TEMPLATE_TITLE_RE = re.compile(
+    r"(?:【[^】]{1,20}】|\[[^\]]{1,20}\]|"
+    r"\bv?\d+\.\d+(?:\.\d+)?\b|"
+    r"更新|教程|指南|测评|评测|盘点|汇总|合集|日报|周报|简报|"
+    r"精选|速递|首发|实测|清单|对比|攻略|必看|"
+    r"\b(?:review|guide|roundup|digest|weekly|daily|update|tutorial)\b)",
+    re.IGNORECASE,
+)
+_LEADING_EMOJI_RE = re.compile(
+    r"^[\s]*[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF]"
+)
+_COMMERCIAL_MARKER_RE = re.compile(
+    r"(?:优惠码|优惠券|折扣|促销|限时|团购|返利|返佣|佣金|邀请码|推荐码|"
+    r"广告|推广|代购|下单|购买链接|立即购买|免费试用|注册送|首月|"
+    r"\b(?:affiliate|coupon|discount|promo\s+code|buy\s+now|shop\s+now|"
+    r"sponsored|sponsor|referral\s+code|free\s+trial)\b)",
+    re.IGNORECASE,
 )
 
 
@@ -142,8 +207,15 @@ def visible_length(body: str) -> int:
 
 
 def _is_nav_title(title: str) -> bool:
-    normalized = _WS_RE.sub(" ", (title or "").strip()).strip(" -_|·").casefold()
-    return normalized in NAV_TITLES
+    raw = _WS_RE.sub(" ", (title or "").strip())
+    if not raw:
+        return False
+    candidates = [raw, *_TITLE_SPLIT_RE.split(raw)]
+    for candidate in candidates:
+        normalized = candidate.strip(" -_|｜·•—–").casefold()
+        if normalized in NAV_TITLES:
+            return True
+    return False
 
 
 def is_utility_url(link: str) -> bool:
@@ -169,15 +241,23 @@ def is_utility_url(link: str) -> bool:
     return False
 
 
+def _utility_body_markers(text: str) -> set[str]:
+    return {
+        match.group(0).casefold()
+        for match in _UTILITY_BODY_MARKER_RE.finditer(text or "")
+    }
+
+
 def is_utility_page(title: str, body: str, link: str = "") -> bool:
     """Whether an entry is a utility/navigation page rather than an article."""
-    if len((body or "").strip()) >= NAV_MAX_BODY_CHARS:
+    stripped = (body or "").strip()
+    if visible_length(stripped) >= NAV_MAX_BODY_CHARS:
         return False
     if _is_nav_title(title):
         return True
     if is_utility_url(link):
         return True
-    return False
+    return len(_utility_body_markers(stripped)) >= 2
 
 
 def _has_markdown_link(body: str) -> bool:
@@ -217,21 +297,95 @@ def is_link_roundup(body: str) -> bool:
     return metrics["prose_chars"] < max(500, 25 * links)
 
 
+def is_structured_digest(title: str, body: str) -> bool:
+    """Detect a structured digest/roundup.
+
+    Requires all of: a digest keyword or date in the title, a numbered list,
+    multiple links, and a digest-style boilerplate sentence. Each signal alone
+    is common in real articles; together they identify daily/weekly digests
+    even when the prose is too long for the generic link-roundup threshold.
+    """
+    title_text = title or ""
+    body_text = body or ""
+    if not _DIGEST_TITLE_RE.search(title_text):
+        return False
+    if not _DIGEST_BOILERPLATE_RE.search(body_text):
+        return False
+    if len(_DIGEST_NUMBERED_RE.findall(body_text)) < DIGEST_MIN_NUMBERED:
+        return False
+    return body_metrics(body_text)["links"] >= DIGEST_MIN_LINKS
+
+
+def _rule_list(value) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple)):
+        return [item for item in value if isinstance(item, str)]
+    return []
+
+
+def matches_title_rule(
+    title: str,
+    skip_titles: list[str] | tuple[str, ...] | None = None,
+    skip_title_patterns: list[str] | tuple[str, ...] | None = None,
+) -> bool:
+    """Whether a title matches configured substring or regex rules."""
+    text = title or ""
+    folded = text.casefold()
+    for keyword in _rule_list(skip_titles):
+        if keyword.strip() and keyword.casefold() in folded:
+            return True
+    for pattern in _rule_list(skip_title_patterns):
+        if not pattern:
+            continue
+        try:
+            if re.search(pattern, text, re.IGNORECASE):
+                return True
+        except re.error:
+            continue
+    return False
+
+
+def is_template_title(title: str) -> bool:
+    """Heuristic for templated / formulaic high-volume titles."""
+    text = _WS_RE.sub(" ", (title or "").strip())
+    if not text:
+        return False
+    if _LEADING_EMOJI_RE.match(text):
+        return True
+    if text.endswith(("？", "?")):
+        return True
+    return bool(_TEMPLATE_TITLE_RE.search(text))
+
+
+def commercial_markers(text: str) -> set[str]:
+    """Return distinct commercial/promotional markers found in text."""
+    return {
+        match.group(0).casefold()
+        for match in _COMMERCIAL_MARKER_RE.finditer(text or "")
+    }
+
+
 def assess_article(
     title: str,
     body: str,
     link: str = "",
     *,
     skip_roundups: bool = True,
+    skip_titles: list[str] | tuple[str, ...] | None = None,
+    skip_title_patterns: list[str] | tuple[str, ...] | None = None,
 ) -> str | None:
     """Return a deterministic rejection reason, or ``None`` to keep.
 
-    Reasons: ``empty_body``, ``utility_page``, ``excerpt_preview``,
-    ``link_or_image_stub``, ``text_too_short``, ``link_roundup``.
+    Reasons: ``empty_body``, ``title_rule``, ``utility_page``,
+    ``excerpt_preview``, ``link_or_image_stub``, ``text_too_short``,
+    ``digest``, ``link_roundup``.
     """
     stripped = (body or "").strip()
     if not stripped:
         return "empty_body"
+    if matches_title_rule(title, skip_titles, skip_title_patterns):
+        return "title_rule"
     if is_utility_page(title, stripped, link):
         return "utility_page"
     if is_preview_excerpt(stripped):
@@ -243,6 +397,8 @@ def assess_article(
         return "link_or_image_stub"
     if metrics["prose_chars"] < TINY_MAX_PROSE_CHARS:
         return "text_too_short"
+    if skip_roundups and is_structured_digest(title, stripped):
+        return "digest"
     if skip_roundups and is_link_roundup(stripped):
         return "link_roundup"
     return None
@@ -396,6 +552,9 @@ def curate_archive(
     *,
     apply: bool = False,
     skip_roundups: bool = True,
+    skip_titles: list[str] | tuple[str, ...] | None = None,
+    skip_title_patterns: list[str] | tuple[str, ...] | None = None,
+    feed_title_rules: dict | None = None,
     now: str | None = None,
 ) -> dict:
     """Scan feed indexes and optionally append skip annotations for junk.
@@ -432,6 +591,20 @@ def curate_archive(
                 "site_url": header.get("site_url") or "",
                 "title": header.get("title") or "",
             }
+            feed_rules = {}
+            if feed_title_rules:
+                feed_url = str(feed_meta["feed_url"])
+                feed_rules = (
+                    feed_title_rules.get(feed_url)
+                    or feed_title_rules.get(canonical_url(feed_url) or feed_url)
+                    or {}
+                )
+            effective_skip_titles = _rule_list(skip_titles) + _rule_list(
+                feed_rules.get("skip_titles")
+            )
+            effective_skip_patterns = _rule_list(skip_title_patterns) + _rule_list(
+                feed_rules.get("skip_title_patterns")
+            )
             (
                 by_guid,
                 by_file_offset,
@@ -476,6 +649,8 @@ def curate_archive(
                     body,
                     str(record.get("link") or ""),
                     skip_roundups=skip_roundups,
+                    skip_titles=effective_skip_titles,
+                    skip_title_patterns=effective_skip_patterns,
                 )
                 if reason is None:
                     continue
@@ -550,6 +725,23 @@ def _load_feed_titles(feeds_config: str | Path | None) -> dict[str, str]:
     return titles
 
 
+def _parse_timestamp(value) -> datetime | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str):
+        try:
+            dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+    else:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def audit_archive(
     archive: str | Path = "archive",
     feeds: str | Path = "feeds",
@@ -557,6 +749,7 @@ def audit_archive(
     *,
     skip_roundups: bool = True,
     whois_cache: str | Path | None = None,
+    now: datetime | str | None = None,
 ) -> dict:
     """Build a deterministic quality report over the archived feed indexes.
 
@@ -572,9 +765,18 @@ def audit_archive(
     whois_cache_path = Path(whois_cache) if whois_cache else None
     if whois_cache_path is not None and whois_cache_path.is_file():
         whois_data = load_cache(whois_cache_path)
-    now = datetime.now(timezone.utc)
+    now_dt = _parse_timestamp(now) if now is not None else None
+    now = now_dt or datetime.now(timezone.utc)
+    cutoff_24h = now - timedelta(hours=24)
+    cutoff_7d = now - timedelta(days=7)
     reason_by_feed: dict[str, dict] = defaultdict(lambda: {"title": "", "url": "", "reasons": Counter()})
     lengths: dict[str, list[int]] = defaultdict(list)
+    template_counts: Counter = Counter()
+    excerpt_counts: Counter = Counter()
+    commercial_counts: Counter = Counter()
+    commercial_markers_by_feed: dict[str, Counter] = defaultdict(Counter)
+    articles_24h: Counter = Counter()
+    articles_7d: Counter = Counter()
     feed_titles: dict[str, str] = {}
     feed_urls: dict[str, str] = {}
     feed_sites: dict[str, str] = {}
@@ -607,10 +809,27 @@ def audit_archive(
                     continue
                 total += 1
                 stripped = body.strip()
+                title = str(record.get("title") or "")
                 prose_chars = body_metrics(stripped)["prose_chars"]
                 lengths[feed_id].append(prose_chars)
+                if prose_chars < EXCERPT_SHORT_PROSE_CHARS:
+                    excerpt_counts[feed_id] += 1
+                if is_template_title(title):
+                    template_counts[feed_id] += 1
+                markers = commercial_markers(f"{title}\n{stripped}")
+                if markers:
+                    commercial_counts[feed_id] += 1
+                    commercial_markers_by_feed[feed_id].update(markers)
+                published = _parse_timestamp(
+                    record.get("published") or record.get("fetched_at")
+                )
+                if published is not None:
+                    if published >= cutoff_24h:
+                        articles_24h[feed_id] += 1
+                    if published >= cutoff_7d:
+                        articles_7d[feed_id] += 1
                 reason = assess_article(
-                    str(record.get("title") or ""),
+                    title,
                     stripped,
                     str(record.get("link") or ""),
                     skip_roundups=skip_roundups,
@@ -624,12 +843,17 @@ def audit_archive(
     feeds_report = []
     low_yield = []
     young_high_volume = []
+    template_high_volume = []
     for feed_id, lens in lengths.items():
         count = len(lens)
         if not count:
             continue
         median = statistics.median(lens)
         short_ratio = sum(1 for length in lens if length < 500) / count
+        template_ratio = template_counts[feed_id] / count
+        excerpt_ratio = excerpt_counts[feed_id] / count
+        commercial_articles = commercial_counts[feed_id]
+        commercial_ratio = commercial_articles / count
         reasons = reason_by_feed[feed_id]["reasons"]
         flagged = sum(reasons.values())
         domain = domain_from_url(feed_sites.get(feed_id, ""))
@@ -651,8 +875,15 @@ def audit_archive(
             "title": feed_titles.get(feed_id, feed_id),
             "url": feed_urls.get(feed_id, ""),
             "articles": count,
+            "articles_24h": articles_24h[feed_id],
+            "articles_7d": articles_7d[feed_id],
             "median_prose_chars": int(median),
             "short_ratio": round(short_ratio, 3),
+            "template_ratio": round(template_ratio, 3),
+            "excerpt_ratio": round(excerpt_ratio, 3),
+            "commercial_articles": commercial_articles,
+            "commercial_ratio": round(commercial_ratio, 3),
+            "commercial_markers": dict(sorted(commercial_markers_by_feed[feed_id].items())),
             "flagged": flagged,
             "reasons": dict(sorted(reasons.items())),
             "domain": domain,
@@ -671,10 +902,19 @@ def audit_archive(
             and not shared
         ):
             young_high_volume.append(item)
+        if item["articles_7d"] >= 5 and (
+            item["template_ratio"] >= 0.25
+            or item["excerpt_ratio"] >= 0.6
+            or item["commercial_ratio"] >= 0.5
+        ):
+            template_high_volume.append(item)
 
     feeds_report.sort(key=lambda item: (item["median_prose_chars"], -item["articles"]))
     low_yield.sort(key=lambda item: (-item["articles"], item["median_prose_chars"]))
     young_high_volume.sort(key=lambda item: (-item["articles"], item["median_prose_chars"]))
+    template_high_volume.sort(
+        key=lambda item: (-item["articles_7d"], -item["template_ratio"], item["feed_id"])
+    )
     generated_at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
         "generated_at": generated_at,
@@ -691,6 +931,8 @@ def audit_archive(
         ),
         "young_high_volume_feed_count": len(young_high_volume),
         "young_high_volume_feeds": young_high_volume,
+        "template_high_volume_feed_count": len(template_high_volume),
+        "template_high_volume_feeds": template_high_volume,
         "feeds": feeds_report,
     }
 
@@ -715,6 +957,7 @@ def _render_audit_markdown(report: dict) -> str:
             f"| Articles in low-yield feeds | {report['low_yield_article_count']} |",
             f"| Feeds with domain age (WHOIS cache) | {report.get('feeds_with_domain_age', 0)} |",
             f"| Young high-volume review candidates | {report.get('young_high_volume_feed_count', 0)} |",
+            f"| Template/high-volume review candidates | {report.get('template_high_volume_feed_count', 0)} |",
             "",
             "## Low-yield feeds (review for whole-feed skip)",
             "",
@@ -745,6 +988,28 @@ def _render_audit_markdown(report: dict) -> str:
             f"| {item['articles']} | {item['domain_age_days']} | "
             f"{item.get('domain') or '—'} | {title} | {item['url']} |"
         )
+    lines.extend(
+        [
+            "",
+            "## Template / excerpt / commercial high-volume feeds (review signal)",
+            "",
+            "| 24h | 7d | Template % | Excerpt % | Commercial % | Markers | Feed | URL |",
+            "|-----|----|------------|-----------|--------------|---------|------|-----|",
+        ]
+    )
+    for item in report.get("template_high_volume_feeds") or []:
+        title = str(item["title"]).replace("|", "\\|")
+        marker_text = ", ".join(
+            f"{marker}×{count}"
+            for marker, count in (item.get("commercial_markers") or {}).items()
+        ) or "—"
+        lines.append(
+            f"| {item.get('articles_24h', 0)} | {item.get('articles_7d', 0)} | "
+            f"{item.get('template_ratio', 0):.0%} | "
+            f"{item.get('excerpt_ratio', 0):.0%} | "
+            f"{item.get('commercial_ratio', 0):.0%} | "
+            f"{marker_text} | {title} | {item['url']} |"
+        )
     lines.append("")
     return "\n".join(lines)
 
@@ -770,7 +1035,8 @@ def _cmd_audit(args) -> int:
         f"Audited {report['records']} article(s): {flagged} flagged "
         f"({report['by_reason']}), {report['short_notes_kept']} short note(s) kept, "
         f"{report['low_yield_feed_count']} low-yield feed(s), "
-        f"{report.get('young_high_volume_feed_count', 0)} young high-volume feed(s)",
+        f"{report.get('young_high_volume_feed_count', 0)} young high-volume feed(s), "
+        f"{report.get('template_high_volume_feed_count', 0)} template/high-volume feed(s)",
         flush=True,
     )
     return 0

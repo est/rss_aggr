@@ -518,6 +518,35 @@ class EntryFilteringTests(unittest.TestCase):
             result = fetch_feed(FEED, keep_days=7)
         self.assertEqual(len(result["entries"]), fetcher.MAX_UNDATED_ENTRIES)
 
+    def test_title_keywords_and_regex_filters_global_and_per_feed(self):
+        items = [
+            {"title": "Weekly AI Roundup", "link": "https://example.com/1"},
+            {"title": "AD: sponsored post", "link": "https://example.com/2"},
+            {"title": "Per-feed blocked title", "link": "https://example.com/3"},
+            {"title": "Global 周报 keyword", "link": "https://example.com/4"},
+            {"title": "A normal article", "link": "https://example.com/5"},
+        ]
+        body = _rss(items)
+        feed = dict(
+            FEED,
+            skip_titles=["blocked title"],
+            skip_title_patterns=[r"^AD:"],
+        )
+        with mock.patch(
+            "src.fetcher._request_with_retry",
+            return_value=_response(200, body=body),
+        ):
+            result = fetch_feed(
+                feed,
+                keep_days=3650,
+                skip_titles=["周报"],
+                skip_title_patterns=[r"^Weekly\s+AI"],
+            )
+        self.assertEqual(
+            [e["title"] for e in result["entries"]],
+            ["A normal article"],
+        )
+
     def test_response_without_validators_removes_stale_conditionals(self):
         body = _rss([{"title": "x", "link": "https://example.com/x"}])
         feed_state = {

@@ -351,6 +351,30 @@ def _visible_length(html: str) -> int:
     return len(unescape(text).strip())
 
 
+def _title_keywords(value) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple)):
+        return [item for item in value if isinstance(item, str)]
+    return []
+
+
+def _compile_title_patterns(patterns) -> list[re.Pattern]:
+    compiled: list[re.Pattern] = []
+    if isinstance(patterns, str):
+        patterns = [patterns]
+    if not isinstance(patterns, (list, tuple)):
+        return compiled
+    for pattern in patterns:
+        if not isinstance(pattern, str) or not pattern:
+            continue
+        try:
+            compiled.append(re.compile(pattern, re.IGNORECASE))
+        except re.error:
+            continue
+    return compiled
+
+
 def fetch_feed(feed_info: dict, timeout: int | tuple | None = None,
                keep_days: int = DEFAULT_KEEP_DAYS,
                user_agent: str = "rss_aggr/1.0", skip_titles: list[str] = None,
@@ -361,7 +385,8 @@ def fetch_feed(feed_info: dict, timeout: int | tuple | None = None,
                full_text_timeout: int = 10,
                full_text_max_per_feed: int = 3,
                known_keys: set[str] | None = None,
-               extra_known_keys: set[str] | None = None) -> dict:
+               extra_known_keys: set[str] | None = None,
+               skip_title_patterns: list[str] | None = None) -> dict:
     """Fetch a single RSS feed, return entries within keep_days, filtered by rules.
 
     Args:
@@ -370,9 +395,18 @@ def fetch_feed(feed_info: dict, timeout: int | tuple | None = None,
             are sorted newest-first, duplicates within the feed are collapsed,
             and entries already present in ``known_keys`` are filtered out
             before the cap is applied.
+        skip_title_patterns: global regex title filters. Per-feed
+            ``skip_titles``/``skip_title_patterns`` in ``feed_info`` are added.
     """
     timeout = _normalize_timeout(timeout)
-    skip_patterns = [s.lower() for s in (skip_titles or [])]
+    keywords = _title_keywords(skip_titles) + _title_keywords(
+        feed_info.get("skip_titles")
+    )
+    skip_keywords = [s.casefold() for s in keywords if s]
+    title_patterns = _compile_title_patterns(
+        _title_keywords(skip_title_patterns)
+        + _title_keywords(feed_info.get("skip_title_patterns"))
+    )
     headers = {"User-Agent": user_agent}
 
     # Conditional request headers
@@ -485,8 +519,11 @@ def fetch_feed(feed_info: dict, timeout: int | tuple | None = None,
 
         title = entry.get("title", "")
 
-        # Filter: skip by title keywords
-        if skip_patterns and any(p in title.lower() for p in skip_patterns):
+        # Filter: skip by title keywords / regex rules (global + per-feed)
+        title_folded = title.casefold()
+        if skip_keywords and any(p in title_folded for p in skip_keywords):
+            continue
+        if title_patterns and any(p.search(title) for p in title_patterns):
             continue
 
         entries.append({
@@ -595,7 +632,8 @@ def fetch_all_feeds(feeds: list[dict], timeout: int = 15, keep_days: int = DEFAU
                     full_text_max_per_feed: int = 3,
                     known_keys: set[str] | None = None,
                     known_keys_by_feed: dict[str, set[str]] | None = None,
-                    deadline_seconds: float | None = None) -> list[dict]:
+                    deadline_seconds: float | None = None,
+                    skip_title_patterns: list[str] | None = None) -> list[dict]:
     """Fetch all feeds in parallel with progress logging.
 
     Results are always returned in the order of ``feeds`` (not completion
@@ -643,7 +681,8 @@ def fetch_all_feeds(feeds: list[dict], timeout: int = 15, keep_days: int = DEFAU
                           full_text_timeout=full_text_timeout,
                           full_text_max_per_feed=full_text_max_per_feed,
                           known_keys=known_keys,
-                          extra_known_keys=(known_keys_by_feed or {}).get(url))
+                          extra_known_keys=(known_keys_by_feed or {}).get(url),
+                          skip_title_patterns=skip_title_patterns)
 
     ordered_results: list[dict | None] = [None] * total
     with ThreadPoolExecutor(max_workers=max_workers) as executor:

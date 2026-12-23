@@ -36,6 +36,29 @@ class ParseFeedsTests(unittest.TestCase):
             self.assertEqual([f["title"] for f in feeds], ["A"])
             self.assertEqual(feeds[0]["xml_url"], "https://example.com/feed.xml")
 
+    def test_parses_per_feed_title_filters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "feeds.toml"
+            path.write_text(
+                "\n".join(
+                    [
+                        "[[category]]",
+                        'name = "Blogs"',
+                        "[[category.feed]]",
+                        'title = "A"',
+                        'url = "https://example.com/feed.xml"',
+                        'skip_titles = ["广告", "sponsored"]',
+                        'skip_title_patterns = ["^AD:", "^Promo "]',
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            feeds = parse_feeds(path)
+            self.assertEqual(feeds[0]["skip_titles"], ["广告", "sponsored"])
+            self.assertEqual(
+                feeds[0]["skip_title_patterns"], ["^AD:", "^Promo "]
+            )
+
 
 class ParseOpmlBytesTests(unittest.TestCase):
     def test_includes_top_level_and_nested_feeds_with_nearest_category(self):

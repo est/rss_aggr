@@ -31,11 +31,12 @@ from src.feed_state import (
     prune_feeds,
     record_content_lengths,
     record_quality_rejections,
+    record_templated_feed,
     save_state,
 )
 from src.opml_parser import parse_feeds
 from src.paths import ARCHIVE_DIR, FEEDS_DIR, OUTPUT_DIR
-from src.quality import assess_article, curate_archive
+from src.quality import assess_article, curate_archive, is_template_title
 from src.sanitize import sanitize_html, sanitize_markdown, sanitize_text
 from src.storage import _update_index, save_daily_results
 from src.urls import canonical_url, is_safe_http_url
@@ -448,12 +449,19 @@ def step_fetch():
     max_workers = limits.get("max_workers", fetch_cfg.get("max_workers", 10))
     max_entries = limits.get("max_entries_per_feed", 50)
     skip_titles = filter_cfg.get("skip_titles", [])
+    skip_title_patterns = filter_cfg.get("skip_title_patterns", [])
     skip_no_full_text = bool(filter_cfg.get("skip_no_full_text", True))
     min_full_text_chars = int(filter_cfg.get("min_full_text_chars", 500))
     no_full_text_after = int(filter_cfg.get("no_full_text_after", 5))
     quality_filter = bool(filter_cfg.get("quality_filter", True))
     skip_link_roundups = bool(filter_cfg.get("skip_link_roundups", True))
     quality_reject_after = int(filter_cfg.get("quality_reject_after", 5))
+    template_feed_filter = bool(filter_cfg.get("template_feed_filter", True))
+    template_feed_min_articles = int(
+        filter_cfg.get("template_feed_min_articles", 5)
+    )
+    template_feed_min_ratio = float(filter_cfg.get("template_feed_min_ratio", 0.6))
+    template_feed_after = int(filter_cfg.get("template_feed_after", 2))
     full_text_mode = fetch_cfg.get("full_text_mode", "off")
     full_text_min_chars = int(fetch_cfg.get("full_text_min_chars", 500))
     full_text_timeout = int(fetch_cfg.get("full_text_timeout_seconds", 10))
@@ -527,6 +535,7 @@ def step_fetch():
         known_keys=existing_link_keys,
         known_keys_by_feed=existing_keys_by_feed,
         deadline_seconds=limits.get("fetch_deadline_seconds", 1800),
+        skip_title_patterns=skip_title_patterns,
     )
 
     aggregator_feeds = 0
@@ -668,6 +677,8 @@ def step_fetch():
                     body,
                     link,
                     skip_roundups=skip_link_roundups,
+                    skip_titles=skip_titles,
+                    skip_title_patterns=skip_title_patterns,
                 )
                 if reason:
                     feed_quality_rejected += 1
@@ -713,22 +724,41 @@ def step_fetch():
         if not items:
             continue
 
-        try:
-            records = md_archive.append_articles(str(archive_root), items)
-        except Exception as exc:  # noqa: BLE001 - fail the step, lose nothing
-            raise RuntimeError(
-                f"failed to append {len(items)} article(s) to {archive_root}: {exc}"
-            ) from exc
-        if len(records) != len(items):
-            raise RuntimeError(
-                f"archive append returned {len(records)} record(s) "
-                f"for {len(items)} article(s)"
+        feed_url = feed_meta.get("feed_url") or ""
+        if template_feed_filter and feed_url:
+            titles = [str(meta.get("title") or "") for meta, _body in items]
+            template_ratio = (
+                sum(1 for title in titles if is_template_title(title)) / len(titles)
             )
+            anonymous = all(
+                not str(entry.get("author") or "").strip() for entry in queued
+            )
+            all_short = all(
+                len(body.strip()) < min_full_text_chars
+                for _meta, body in items
+            )
+            if record_templated_feed(
+                state,
+                feed_url,
+                articles=len(items),
+                template_ratio=template_ratio,
+                anonymous=anonymous,
+                all_short=all_short,
+                min_articles=template_feed_min_articles,
+                min_ratio=template_feed_min_ratio,
+                max_runs=template_feed_after,
+            ):
+                print(
+                    f"[{ts()}] Disabled templated feed: "
+                    f"{feed_meta.get('title') or feed_url} "
+                    f"(after {template_feed_after} consecutive run(s))",
+                    flush=True,
+                )
+                continue
 
-        if skip_no_full_text:
-            feed_url = feed_meta.get("feed_url") or ""
+        if skip_no_full_text and feed_url:
             body_lengths = [len(body.strip()) for _meta, body in items]
-            if feed_url and record_content_lengths(
+            if record_content_lengths(
                 state,
                 feed_url,
                 body_lengths,
@@ -741,6 +771,21 @@ def step_fetch():
                     f"(after {no_full_text_after} short article(s))",
                     flush=True,
                 )
+                # Do not archive a batch that caused the no-full-text
+                # quarantine; otherwise junk excerpts still enter archive.
+                continue
+
+        try:
+            records = md_archive.append_articles(str(archive_root), items)
+        except Exception as exc:  # noqa: BLE001 - fail the step, lose nothing
+            raise RuntimeError(
+                f"failed to append {len(items)} article(s) to {archive_root}: {exc}"
+            ) from exc
+        if len(records) != len(items):
+            raise RuntimeError(
+                f"archive append returned {len(records)} record(s) "
+                f"for {len(items)} article(s)"
+            )
 
         # Persist this feed's metadata/index immediately after its archive
         # append so a later feed's failure cannot orphan already-archived
@@ -1121,11 +1166,30 @@ def step_curate():
     filter_cfg = config.get("filter", {})
     _data_dir, archive_dir, feeds_dir = _storage_paths(config)
     skip_roundups = bool(filter_cfg.get("skip_link_roundups", True))
+    feed_title_rules: dict[str, dict] = {}
+    if Path("feeds.toml").is_file():
+        for feed in parse_feeds("feeds.toml"):
+            rules = {}
+            if feed.get("skip_titles"):
+                rules["skip_titles"] = feed["skip_titles"]
+            if feed.get("skip_title_patterns"):
+                rules["skip_title_patterns"] = feed["skip_title_patterns"]
+            if not rules:
+                continue
+            url = str(feed.get("xml_url") or "")
+            if url:
+                feed_title_rules[url] = rules
+                canonical = canonical_url(url)
+                if canonical:
+                    feed_title_rules.setdefault(canonical, rules)
     summary = curate_archive(
         _archive_root(archive_dir),
         feeds_dir,
         apply=True,
         skip_roundups=skip_roundups,
+        skip_titles=filter_cfg.get("skip_titles", []),
+        skip_title_patterns=filter_cfg.get("skip_title_patterns", []),
+        feed_title_rules=feed_title_rules,
     )
     print(
         f"[{ts()}] Curated archive: scanned {summary['scanned']}, "
