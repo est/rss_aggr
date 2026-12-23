@@ -16,6 +16,7 @@ from src.quality import (
     is_template_title,
     is_utility_page,
     is_utility_url,
+    title_skeleton,
 )
 
 
@@ -256,6 +257,14 @@ class AssessArticleTests(unittest.TestCase):
         self.assertEqual(metrics["images"], 1)
         self.assertEqual(metrics["links"], 2)
         self.assertGreater(metrics["prose_chars"], 0)
+
+    def test_title_skeleton_normalizes_dates_numbers_emoji_and_serials(self):
+        first = title_skeleton("🆕 Tool v1.2.3 更新 · 2026-12-22 第12期")
+        second = title_skeleton("🆕 Tool v2.0.0 更新 · 2026.01.03 第7期")
+        self.assertEqual(first, "<E> tool v<N> 更新 · <DATE> 第<N>期")
+        self.assertEqual(first, second)
+        self.assertEqual(title_skeleton("周刊 第十二期"), title_skeleton("周刊 第七期"))
+        self.assertEqual(title_skeleton("周刊 第十二期"), "周刊 第<N>期")
 
 
 class CurateArchiveTests(unittest.TestCase):
@@ -585,6 +594,11 @@ class CurateArchiveTests(unittest.TestCase):
             self.assertEqual(item["articles_7d"], 5)
             self.assertEqual(item["template_ratio"], 1.0)
             self.assertEqual(item["excerpt_ratio"], 1.0)
+            self.assertEqual(item["title_skeleton_sample"], 5)
+            self.assertEqual(item["title_skeleton_unique"], 1)
+            self.assertEqual(item["title_skeleton_ratio"], 1.0)
+            self.assertEqual(item["title_skeleton_top2_ratio"], 1.0)
+            self.assertEqual(item["title_skeleton_dominant"], "<E> tool v<N> 更新")
             self.assertEqual(item["commercial_articles"], 5)
             self.assertEqual(item["commercial_ratio"], 1.0)
             self.assertIn("优惠码", item["commercial_markers"])
@@ -592,6 +606,49 @@ class CurateArchiveTests(unittest.TestCase):
             self.assertEqual(
                 report["template_high_volume_feeds"][0]["feed_id"], "feed-1"
             )
+            self.assertEqual(report["title_skeleton_feed_count"], 1)
+            self.assertEqual(report["title_skeleton_feeds"][0]["feed_id"], "feed-1")
+
+    def test_audit_title_skeleton_uses_latest_20_titles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_root = Path(tmp) / "archive"
+            feeds_dir = Path(tmp) / "feeds"
+            base = datetime(2026, 12, 1, tzinfo=timezone.utc)
+            items = []
+            for index in range(5):
+                items.append(
+                    (
+                        _meta(
+                            guid=f"old-{index}",
+                            link=f"https://a.com/old/{index}",
+                            title=f"Essay {chr(65 + index)}",
+                            published=(base + timedelta(days=index)).isoformat(),
+                        ),
+                        "A substantial article body. " * 20 + "\n",
+                    )
+                )
+            for index in range(20):
+                items.append(
+                    (
+                        _meta(
+                            guid=f"new-{index}",
+                            link=f"https://a.com/new/{index}",
+                            title=f"🆕 Tool v1.{index} · 2026-12-{index + 1:02d}",
+                            published=(base + timedelta(days=10 + index)).isoformat(),
+                        ),
+                        "A substantial article body. " * 20 + "\n",
+                    )
+                )
+            records = md_archive.append_articles(tmp, items)
+            md_archive.append_feed_records(feeds_dir, _feed_meta(), records)
+            report = audit_archive(archive_root, feeds_dir, feeds_config=None)
+            item = report["feeds"][0]
+            self.assertEqual(item["title_skeleton_sample"], 20)
+            self.assertEqual(item["title_skeleton_unique"], 1)
+            self.assertEqual(item["title_skeleton_ratio"], 1.0)
+            self.assertEqual(item["title_skeleton_top2_ratio"], 1.0)
+            self.assertEqual(item["title_skeleton_dominant"], "<E> tool v<N> · <DATE>")
+            self.assertEqual(report["title_skeleton_feed_count"], 1)
 
 
 if __name__ == "__main__":

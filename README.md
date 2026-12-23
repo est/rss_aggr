@@ -361,7 +361,12 @@ python -m src.domain_audit --offline
    <500 字），并输出每源近 24h/7d 篇数、模板标题占比、<200 字短正文占比、
    商业/推广信号文章数与命中词；`articles_7d >= 5` 且模板占比 ≥25%、短正文
    占比 ≥60% 或商业信号占比 ≥50% 的源进入 `template_high_volume_feeds`
-   供人工复核（不会自动改 `feeds.toml`）。`is_aggregator` 旧状态里可能残留
+   供人工复核（不会自动改 `feeds.toml`）。另取每个源最近至多 20 条非空标题
+   计算归一化骨架（日期/数字/emoji 替换为占位符）集中度：输出
+   `title_skeleton_sample`、`title_skeleton_unique`、`title_skeleton_dominant`、
+   `title_skeleton_ratio`、`title_skeleton_top2_ratio`；样本 ≥5 且主导骨架
+   ≥50% 或前两骨架 ≥75% 的源进入 `title_skeleton_feeds` 复核列表（只读审查
+   指标，不参与自动隔离）。`is_aggregator` 旧状态里可能残留
    历史误报，每次成功抓取会刷新清除；该标记目前仍不作为隔离依据。
 
 ### 域名年龄审计（WHOIS，无 AI）

@@ -17,6 +17,7 @@ import json
 import re
 import statistics
 import sys
+import unicodedata
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -166,6 +167,18 @@ _TEMPLATE_TITLE_RE = re.compile(
 _LEADING_EMOJI_RE = re.compile(
     r"^[\s]*[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF]"
 )
+_EMOJI_RE = re.compile(
+    r"[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]+"
+)
+_TITLE_DATE_RE = re.compile(
+    r"(?<!\d)\d{4}\s*[-/.年]\s*\d{1,2}"
+    r"(?:\s*[-/.月]\s*\d{1,2}(?:\s*日)?)?"
+    r"(?!\d)"
+)
+_TITLE_NUMBER_RE = re.compile(r"\d+(?:\.\d+)*")
+_CN_SERIAL_RE = re.compile(
+    r"(第)[零一二三四五六七八九十百千万两]+(?=[期集周月年天章节回])"
+)
 _COMMERCIAL_MARKER_RE = re.compile(
     r"(?:优惠码|优惠券|折扣|促销|限时|团购|返利|返佣|佣金|邀请码|推荐码|"
     r"广告|推广|代购|下单|购买链接|立即购买|免费试用|注册送|首月|"
@@ -173,6 +186,14 @@ _COMMERCIAL_MARKER_RE = re.compile(
     r"sponsored|sponsor|referral\s+code|free\s+trial)\b)",
     re.IGNORECASE,
 )
+
+# Feed-level title-skeleton review metrics. Skeleton concentration is an audit
+# signal only: legitimate weekly columns, changelogs, and date-titled diaries
+# can also have highly repetitive skeletons, so it never auto-hides articles.
+TITLE_SKELETON_SAMPLE_SIZE = 20
+TITLE_SKELETON_MIN_SAMPLE = 5
+TITLE_SKELETON_REVIEW_RATIO = 0.5
+TITLE_SKELETON_REVIEW_TOP2_RATIO = 0.75
 
 
 def body_metrics(body: str) -> dict:
@@ -198,6 +219,46 @@ def body_metrics(body: str) -> dict:
         "prose_chars": prose_chars,
         "links": link_count,
         "images": image_count,
+    }
+
+
+def title_skeleton(title: str) -> str:
+    """Normalize a title so recurring templates collapse to the same skeleton.
+
+    Dates, numbers/versions, and emoji become placeholders while punctuation
+    and fixed words are kept. This intentionally only measures structural
+    similarity for feed-level review; it is never used as a hard filter.
+    """
+    text = unicodedata.normalize("NFKC", title or "").casefold().strip()
+    text = _TITLE_DATE_RE.sub("<DATE>", text)
+    text = _TITLE_NUMBER_RE.sub("<N>", text)
+    text = _CN_SERIAL_RE.sub(r"\1<N>", text)
+    text = _EMOJI_RE.sub("<E>", text)
+    return _WS_RE.sub(" ", text).strip()
+
+
+def _title_skeleton_metrics(titles: list[str]) -> dict:
+    skeletons = [title_skeleton(title) for title in titles]
+    skeletons = [skeleton for skeleton in skeletons if skeleton]
+    counts = Counter(skeletons)
+    sample = len(skeletons)
+    if not sample:
+        return {
+            "sample": 0,
+            "unique": 0,
+            "dominant": "",
+            "ratio": 0.0,
+            "top2_ratio": 0.0,
+        }
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    dominant, dominant_count = ordered[0]
+    top2_count = sum(count for _, count in ordered[:2])
+    return {
+        "sample": sample,
+        "unique": len(counts),
+        "dominant": dominant,
+        "ratio": dominant_count / sample,
+        "top2_ratio": top2_count / sample,
     }
 
 
@@ -775,6 +836,8 @@ def audit_archive(
     excerpt_counts: Counter = Counter()
     commercial_counts: Counter = Counter()
     commercial_markers_by_feed: dict[str, Counter] = defaultdict(Counter)
+    title_entries: dict[str, list[tuple[datetime, int, str]]] = defaultdict(list)
+    title_seq = 0
     articles_24h: Counter = Counter()
     articles_7d: Counter = Counter()
     feed_titles: dict[str, str] = {}
@@ -828,6 +891,10 @@ def audit_archive(
                         articles_24h[feed_id] += 1
                     if published >= cutoff_7d:
                         articles_7d[feed_id] += 1
+                if title.strip():
+                    title_dt = published or datetime.min.replace(tzinfo=timezone.utc)
+                    title_entries[feed_id].append((title_dt, title_seq, title))
+                    title_seq += 1
                 reason = assess_article(
                     title,
                     stripped,
@@ -844,6 +911,7 @@ def audit_archive(
     low_yield = []
     young_high_volume = []
     template_high_volume = []
+    title_skeleton_feeds = []
     for feed_id, lens in lengths.items():
         count = len(lens)
         if not count:
@@ -854,6 +922,17 @@ def audit_archive(
         excerpt_ratio = excerpt_counts[feed_id] / count
         commercial_articles = commercial_counts[feed_id]
         commercial_ratio = commercial_articles / count
+        recent_titles = [
+            title
+            for _dt, _seq, title in sorted(
+                title_entries.get(feed_id, []),
+                key=lambda entry: (entry[0], entry[1]),
+                reverse=True,
+            )[:TITLE_SKELETON_SAMPLE_SIZE]
+        ]
+        skeleton_metrics = _title_skeleton_metrics(recent_titles)
+        skeleton_ratio = skeleton_metrics["ratio"]
+        skeleton_top2_ratio = skeleton_metrics["top2_ratio"]
         reasons = reason_by_feed[feed_id]["reasons"]
         flagged = sum(reasons.values())
         domain = domain_from_url(feed_sites.get(feed_id, ""))
@@ -881,6 +960,11 @@ def audit_archive(
             "short_ratio": round(short_ratio, 3),
             "template_ratio": round(template_ratio, 3),
             "excerpt_ratio": round(excerpt_ratio, 3),
+            "title_skeleton_sample": skeleton_metrics["sample"],
+            "title_skeleton_unique": skeleton_metrics["unique"],
+            "title_skeleton_dominant": skeleton_metrics["dominant"],
+            "title_skeleton_ratio": round(skeleton_ratio, 3),
+            "title_skeleton_top2_ratio": round(skeleton_top2_ratio, 3),
             "commercial_articles": commercial_articles,
             "commercial_ratio": round(commercial_ratio, 3),
             "commercial_markers": dict(sorted(commercial_markers_by_feed[feed_id].items())),
@@ -908,12 +992,28 @@ def audit_archive(
             or item["commercial_ratio"] >= 0.5
         ):
             template_high_volume.append(item)
+        if (
+            skeleton_metrics["sample"] >= TITLE_SKELETON_MIN_SAMPLE
+            and (
+                skeleton_ratio >= TITLE_SKELETON_REVIEW_RATIO
+                or skeleton_top2_ratio >= TITLE_SKELETON_REVIEW_TOP2_RATIO
+            )
+        ):
+            title_skeleton_feeds.append(item)
 
     feeds_report.sort(key=lambda item: (item["median_prose_chars"], -item["articles"]))
     low_yield.sort(key=lambda item: (-item["articles"], item["median_prose_chars"]))
     young_high_volume.sort(key=lambda item: (-item["articles"], item["median_prose_chars"]))
     template_high_volume.sort(
         key=lambda item: (-item["articles_7d"], -item["template_ratio"], item["feed_id"])
+    )
+    title_skeleton_feeds.sort(
+        key=lambda item: (
+            -item["title_skeleton_ratio"],
+            -item["title_skeleton_top2_ratio"],
+            -item["articles"],
+            item["feed_id"],
+        )
     )
     generated_at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
@@ -933,6 +1033,8 @@ def audit_archive(
         "young_high_volume_feeds": young_high_volume,
         "template_high_volume_feed_count": len(template_high_volume),
         "template_high_volume_feeds": template_high_volume,
+        "title_skeleton_feed_count": len(title_skeleton_feeds),
+        "title_skeleton_feeds": title_skeleton_feeds,
         "feeds": feeds_report,
     }
 
@@ -958,6 +1060,7 @@ def _render_audit_markdown(report: dict) -> str:
             f"| Feeds with domain age (WHOIS cache) | {report.get('feeds_with_domain_age', 0)} |",
             f"| Young high-volume review candidates | {report.get('young_high_volume_feed_count', 0)} |",
             f"| Template/high-volume review candidates | {report.get('template_high_volume_feed_count', 0)} |",
+            f"| Title-skeleton review candidates | {report.get('title_skeleton_feed_count', 0)} |",
             "",
             "## Low-yield feeds (review for whole-feed skip)",
             "",
@@ -1010,6 +1113,25 @@ def _render_audit_markdown(report: dict) -> str:
             f"{item.get('commercial_ratio', 0):.0%} | "
             f"{marker_text} | {title} | {item['url']} |"
         )
+    lines.extend(
+        [
+            "",
+            "## Title-skeleton similarity (review signal, not auto-hidden)",
+            "",
+            "| Articles | Sample | Median prose chars | Dominant % | Top2 % | Skeleton | Feed | URL |",
+            "|----------|--------|--------------------|------------|--------|----------|------|-----|",
+        ]
+    )
+    for item in report.get("title_skeleton_feeds") or []:
+        title = str(item["title"]).replace("|", "\\|")
+        skeleton = str(item.get("title_skeleton_dominant") or "—").replace("|", "\\|")
+        lines.append(
+            f"| {item['articles']} | {item.get('title_skeleton_sample', 0)} | "
+            f"{item.get('median_prose_chars', 0)} | "
+            f"{item.get('title_skeleton_ratio', 0):.0%} | "
+            f"{item.get('title_skeleton_top2_ratio', 0):.0%} | "
+            f"{skeleton} | {title} | {item['url']} |"
+        )
     lines.append("")
     return "\n".join(lines)
 
@@ -1036,7 +1158,8 @@ def _cmd_audit(args) -> int:
         f"({report['by_reason']}), {report['short_notes_kept']} short note(s) kept, "
         f"{report['low_yield_feed_count']} low-yield feed(s), "
         f"{report.get('young_high_volume_feed_count', 0)} young high-volume feed(s), "
-        f"{report.get('template_high_volume_feed_count', 0)} template/high-volume feed(s)",
+        f"{report.get('template_high_volume_feed_count', 0)} template/high-volume feed(s), "
+        f"{report.get('title_skeleton_feed_count', 0)} title-skeleton review feed(s)",
         flush=True,
     )
     return 0
