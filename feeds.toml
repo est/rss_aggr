@@ -5375,6 +5375,7 @@ site = "https://blog.cxplay.org"
 [[category.feed]]
 title = "博客： www.huluohu.com"
 url = "https://www.huluohu.com/feed"
+skip = true
 site = "https://www.huluohu.com"
 
 [[category.feed]]
@@ -5861,6 +5862,7 @@ site = "https://mercurychong.blogspot.com/"
 [[category.feed]]
 title = "Mr. PM 下午先生"
 url = "http://feeds.feedburner.com/pmmustknow"
+skip = true
 site = "https://mrpm.cc/"
 
 [[category.feed]]
@@ -8620,6 +8622,7 @@ priority = 10
 [[category.feed]]
 title = "杨轩的博客:AI×投资实盘记录"
 url = "https://yangxuan.ai/feed/"
+skip = true
 site = "https://yangxuan.ai"
 priority = 10
 
@@ -9305,6 +9308,7 @@ priority = 10
 [[category.feed]]
 title = "peago · 空想家"
 url = "https://peagothedreamer.github.io/index.xml"
+skip = true
 site = "https://peagothedreamer.github.io/"
 priority = 10
 
@@ -9387,6 +9391,7 @@ priority = 10
 [[category.feed]]
 title = "传家宝VPS - VPS 测评、库存价格监控与建站教程"
 url = "https://www.legacyvps.com/rss.xml"
+skip = true
 site = "https://www.legacyvps.com"
 priority = 10
 
@@ -9777,6 +9782,7 @@ priority = 10
 [[category.feed]]
 title = "极客港"
 url = "https://www.jikegang.com/feed/"
+skip = true
 site = "https://www.jikegang.com/"
 priority = 10
 
@@ -9854,6 +9860,7 @@ priority = 10
 [[category.feed]]
 title = "一个果粉"
 url = "https://yggf.net/index.xml"
+skip = true
 site = "https://yggf.net/"
 priority = 10
 
@@ -9933,6 +9940,7 @@ priority = 10
 [[category.feed]]
 title = "行不由径"
 url = "https://blog.jxihub.cn/rss.xml"
+skip = true
 site = "https://blog.jxihub.cn"
 priority = 10
 
@@ -9957,6 +9965,7 @@ priority = 10
 [[category.feed]]
 title = "楠神的blog"
 url = "https://blog.83955506.xyz/atom.xml"
+skip = true
 site = "https://blog.83955506.xyz/"
 priority = 10
 
