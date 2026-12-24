@@ -41,6 +41,7 @@ except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
     import tomli as tomllib
 
 from src import md_archive
+from src.feed_summary import build_feed_summary, write_feed_summary
 from src.sanitize import ALLOWED_ATTRIBUTES, ALLOWED_PROTOCOLS, ALLOWED_TAGS
 from src.urls import canonical_url
 
@@ -907,7 +908,7 @@ def _clean_site(site_dir: Path) -> None:
                 or re.fullmatch(r"\d{4}", child.name)
             ):
                 shutil.rmtree(child)
-            elif child.name == "index.html" and (
+            elif child.name in {"index.html", "feeds-summary.html", "feed-summary.json"} and (
                 child.is_file() or child.is_symlink()
             ):
                 child.unlink()
@@ -1192,6 +1193,7 @@ def _render_index(days: list[tuple[str, int]], feeds: list[FeedIndex]) -> str:
         "<header>\n"
         "<h1>Markdown Archive</h1>\n"
         '<p class="meta">A static view of the RSS archive and per-feed indexes.</p>\n'
+        '<p class="meta"><a href="feeds-summary.html">Feed summary</a></p>\n'
         "</header>\n"
         "<section>\n"
         "<h2>Days</h2>\n"
@@ -1376,6 +1378,8 @@ def render_site(
     feeds: str | Path,
     base_url: str = "",
     feed_config: str | Path | None = None,
+    feed_state: str | Path | None = None,
+    whois_cache: str | Path | None = None,
 ) -> dict:
     """Render all pages and JSON Feeds; return a small deterministic summary."""
     site_dir = Path(site)
@@ -1447,6 +1451,16 @@ def render_site(
             json.dumps(feed_json, ensure_ascii=False, indent=2) + "\n",
         )
 
+    summary_data = build_feed_summary(
+        feed_config,
+        feeds,
+        archive_dir=archive_dir,
+        feed_state=feed_state,
+        whois_cache=whois_cache,
+        output_ids={feed.feed_id: feed.output_id for feed in feed_indexes},
+    )
+    write_feed_summary(site_dir, summary_data)
+
     return {
         "days": len(days),
         "articles": sum(count for _day, count in days),
@@ -1471,6 +1485,16 @@ def build_parser() -> argparse.ArgumentParser:
         default="feeds.toml",
         help="feeds.toml with current feed titles/sites ('' disables)",
     )
+    parser.add_argument(
+        "--feed-state",
+        default="feed_state.json",
+        help="feed_state.json for status/aggregator fields ('' disables)",
+    )
+    parser.add_argument(
+        "--whois-cache",
+        default=".whois-cache.json",
+        help="optional WHOIS cache for domain ages ('' disables)",
+    )
     return parser
 
 
@@ -1482,6 +1506,8 @@ def main(argv: list[str] | None = None) -> int:
         args.feeds,
         base_url=args.base_url,
         feed_config=args.feed_config or None,
+        feed_state=args.feed_state or None,
+        whois_cache=args.whois_cache or None,
     )
     print(
         f"Rendered {_plural(summary['days'], 'day')}, "

@@ -66,6 +66,8 @@ jobs:
             --archive data-branch/archive \
             --feeds data-branch/feeds \
             --cache .whois-cache.json \
+            --feeds-config feeds.toml \
+            --site-domain-limit 150 \
             --workers 4 \
             --timeout 8 \
             --out domain-audit.md \

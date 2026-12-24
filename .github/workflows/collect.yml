@@ -668,6 +668,18 @@ jobs:
         if: always()
         run: python -m src.main --report
 
+      # Domain ages on the feed summary page are optional context: restore the
+      # shared WHOIS cache produced by domain-audit.yml; a cache miss simply
+      # leaves ages unknown without blocking collection.
+      - name: Restore WHOIS cache
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .whois-cache.json
+          key: whois-cache-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            whois-cache-
+
       # The archive is the source of truth. Render it directly to a static
       # site (day pages, per-feed pages and JSON Feeds); Jekyll is no longer
       # involved and gh-pages is not written by the workflow.
@@ -676,7 +688,9 @@ jobs:
           PAGES_BASE_URL: ${{ vars.PAGES_BASE_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
         run: |
           python -m src.render --site _site --archive archive --feeds feeds \
-            --base-url "$PAGES_BASE_URL"
+            --base-url "$PAGES_BASE_URL" \
+            --feed-state feed_state.json \
+            --whois-cache .whois-cache.json
 
       # Run the contract check before publishing health so health.json
       # reflects the final check/violations. continue-on-error keeps the

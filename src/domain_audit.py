@@ -11,9 +11,14 @@ import json
 import statistics
 import sys
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timezone
 from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
+    import tomli as tomllib
 
 from src import md_archive
 from src.domain_age import (
@@ -520,6 +525,157 @@ def _esc(value) -> str:
     return str(value).replace("|", "\\|")
 
 
+def _feed_site_domains(feeds_config: str | Path) -> set[str]:
+    target = Path(feeds_config)
+    if not target.is_file():
+        return set()
+    try:
+        data = tomllib.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    domains: set[str] = set()
+    for category in data.get("category") or []:
+        if not isinstance(category, dict):
+            continue
+        for feed in category.get("feed") or []:
+            if not isinstance(feed, dict):
+                continue
+            site = str(feed.get("site") or "").strip()
+            url = str(feed.get("url") or "").strip()
+            domain = domain_from_url(site) or domain_from_url(url)
+            if domain:
+                domains.add(domain)
+    return domains
+
+
+def seed_feed_site_domains(
+    feeds_config: str | Path = "feeds.toml",
+    cache_path: str | Path = DEFAULT_CACHE_PATH,
+    *,
+    limit: int = 100,
+    workers: int = 4,
+    timeout: float = DEFAULT_TIMEOUT,
+    rdap_timeout: float = DEFAULT_RDAP_TIMEOUT,
+    offline: bool = False,
+    use_rdap: bool = True,
+    now: datetime | None = None,
+    resolver=None,
+) -> dict:
+    """Gradually populate the WHOIS cache for feed site domains.
+
+    The feed summary page only reads cached ages, so this weekly seeding keeps
+    the shared cache moving toward full coverage without slowing collection.
+    Never-queried domains and the oldest cached failures are chosen first, at
+    most ``limit`` per run (``limit <= 0`` means unlimited).
+    """
+    domains = _feed_site_domains(feeds_config)
+    cache = load_cache(cache_path)
+    now_dt = now or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    entries = cache.setdefault("domains", {})
+
+    shared_dirty = False
+    for domain in sorted(domains):
+        if is_shared_hosting(domain) and not isinstance(entries.get(domain), dict):
+            entries[domain] = DomainLookup(
+                domain,
+                "skipped",
+                error="shared hosting suffix (platform registration date is not blog age)",
+                checked_at=now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            ).to_dict()
+            shared_dirty = True
+    if shared_dirty and not offline:
+        save_cache(cache_path, cache)
+
+    candidates: list[tuple[str, str]] = []
+    for domain in sorted(domains):
+        if get_cached_lookup(domain, cache, now=now_dt) is not None:
+            continue
+        entry = entries.get(domain) if isinstance(entries, dict) else None
+        checked_at = str(entry.get("checked_at") or "") if isinstance(entry, dict) else ""
+        candidates.append((checked_at, domain))
+    candidates.sort()
+    selected = candidates if limit <= 0 else candidates[:limit]
+
+    attempted = 0
+    resolved = 0
+    skipped = 0
+    failed = 0
+    if selected and not offline:
+        def resolve(domain: str) -> DomainLookup:
+            try:
+                if resolver is not None:
+                    result = resolver(domain)
+                    return (
+                        result
+                        if isinstance(result, DomainLookup)
+                        else DomainLookup(**result)
+                    )
+                return lookup_domain(
+                    domain,
+                    timeout=timeout,
+                    rdap_timeout=rdap_timeout,
+                    use_rdap=use_rdap,
+                )
+            except Exception as exc:
+                return DomainLookup(
+                    domain,
+                    "error",
+                    error=f"lookup failed: {exc}"[:300],
+                    checked_at=now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                )
+
+        dirty = 0
+        with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
+            futures = {pool.submit(resolve, domain): domain for _checked, domain in selected}
+            for future in as_completed(futures):
+                domain = futures[future]
+                result = future.result()
+                entries[domain] = result.to_dict()
+                attempted += 1
+                if result.status == "ok":
+                    resolved += 1
+                elif result.status == "skipped":
+                    skipped += 1
+                else:
+                    failed += 1
+                dirty += 1
+                if dirty >= 20:
+                    save_cache(cache_path, cache)
+                    dirty = 0
+        if dirty:
+            save_cache(cache_path, cache)
+
+    cached_ok = 0
+    cached_shared = 0
+    cached_error = 0
+    missing = 0
+    for domain in domains:
+        lookup = get_cached_lookup(domain, cache, now=now_dt, allow_stale=True)
+        if lookup is None:
+            missing += 1
+        elif lookup.status == "ok":
+            cached_ok += 1
+        elif lookup.status == "skipped":
+            cached_shared += 1
+        else:
+            cached_error += 1
+    return {
+        "feed_domains": len(domains),
+        "missing_before": len(candidates),
+        "attempted": attempted,
+        "resolved": resolved,
+        "skipped": skipped,
+        "failed": failed,
+        "cached_ok": cached_ok,
+        "cached_shared": cached_shared,
+        "cached_error": cached_error,
+        "missing": missing,
+        "offline": offline,
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Audit domain registration age against archived content quality"
@@ -537,6 +693,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", default="", help="write Markdown report")
     parser.add_argument("--json-out", default="", help="write JSON report")
     parser.add_argument("--lookup", default="", help="look up one domain and print JSON")
+    parser.add_argument(
+        "--feeds-config",
+        default="",
+        help="optional feeds.toml: also seed WHOIS cache for feed site domains",
+    )
+    parser.add_argument(
+        "--site-domain-limit",
+        type=int,
+        default=100,
+        help="max feed site domains to query per run when seeding (<=0 unlimited)",
+    )
     parser.add_argument("--summary", action="store_true", help="append Markdown report to GITHUB_STEP_SUMMARY")
     return parser
 
@@ -595,6 +762,26 @@ def main(argv: list[str] | None = None) -> int:
         f"{_fmt_corr(corr.get('spearman_age_vs_flagged_ratio'))} (n={corr.get('n', 0)})",
         flush=True,
     )
+    if args.feeds_config:
+        seeded = seed_feed_site_domains(
+            args.feeds_config,
+            args.cache,
+            limit=args.site_domain_limit,
+            workers=args.workers,
+            timeout=args.timeout,
+            rdap_timeout=args.rdap_timeout,
+            offline=args.offline,
+            use_rdap=not args.no_rdap,
+        )
+        print(
+            f"Feed site domains: {seeded['feed_domains']} total, "
+            f"{seeded['attempted']} attempted this run, "
+            f"{seeded['resolved']} resolved / {seeded['skipped']} shared / "
+            f"{seeded['failed']} failed; cached now ok={seeded['cached_ok']} "
+            f"shared={seeded['cached_shared']} error={seeded['cached_error']} "
+            f"missing={seeded['missing']}",
+            flush=True,
+        )
     if args.summary:
         import os
 

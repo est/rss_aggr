@@ -8,6 +8,7 @@ from src.domain_age import DomainLookup
 from src.domain_audit import (
     audit_domains,
     collect_domain_stats,
+    seed_feed_site_domains,
     spearman,
 )
 
@@ -159,6 +160,79 @@ class DomainAuditTests(unittest.TestCase):
             by_domain = {item["domain"]: item for item in report["domains"]}
             self.assertEqual(by_domain["example.com"]["created"], "2001-01-01")
             self.assertIn("offline", by_domain["example.net"]["error"])
+
+    def test_seed_feed_site_domains_is_incremental_and_caches_shared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "feeds.toml"
+            config.write_text(
+                "\n".join(
+                    [
+                        "[[category]]",
+                        'name = "Blogs"',
+                        "",
+                        "[[category.feed]]",
+                        'title = "Alpha"',
+                        'url = "https://alpha.example/feed.xml"',
+                        'site = "https://alpha.example"',
+                        "",
+                        "[[category.feed]]",
+                        'title = "Beta Shared"',
+                        'url = "https://beta.github.io/feed.xml"',
+                        'site = "https://beta.github.io"',
+                        "",
+                        "[[category.feed]]",
+                        'title = "Gamma"',
+                        'url = "https://gamma.example/feed.xml"',
+                        'site = "https://gamma.example"',
+                        "",
+                        "[[category.feed]]",
+                        'title = "Delta"',
+                        'url = "https://delta.example/feed.xml"',
+                        'site = "https://delta.example"',
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            cache_path = Path(tmp) / ".whois-cache.json"
+            now = datetime(2026, 12, 22, tzinfo=timezone.utc)
+            calls = []
+
+            def resolver(domain):
+                calls.append(domain)
+                return DomainLookup(
+                    domain,
+                    "ok",
+                    created="2010-01-01",
+                    source="whois",
+                    checked_at="2026-12-22T00:00:00Z",
+                )
+
+            first = seed_feed_site_domains(
+                config, cache_path, limit=2, resolver=resolver, now=now
+            )
+            self.assertEqual(first["feed_domains"], 4)
+            self.assertEqual(first["attempted"], 2)
+            self.assertEqual(first["resolved"], 2)
+            self.assertEqual(first["cached_shared"], 1)
+            self.assertEqual(first["missing"], 1)
+            self.assertEqual(calls, ["alpha.example", "delta.example"])
+            self.assertTrue(cache_path.is_file())
+
+            second = seed_feed_site_domains(
+                config, cache_path, limit=2, resolver=resolver, now=now
+            )
+            self.assertEqual(calls, ["alpha.example", "delta.example", "gamma.example"])
+            self.assertEqual(second["attempted"], 1)
+            self.assertEqual(second["cached_ok"], 3)
+            self.assertEqual(second["cached_shared"], 1)
+            self.assertEqual(second["missing"], 0)
+
+            third = seed_feed_site_domains(
+                config, cache_path, limit=2, offline=True, now=now
+            )
+            self.assertEqual(third["attempted"], 0)
+            self.assertEqual(third["missing"], 0)
 
     def test_spearman(self):
         self.assertAlmostEqual(spearman([1, 2, 3, 4], [10, 20, 30, 40]), 1.0)

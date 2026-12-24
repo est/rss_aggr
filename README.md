@@ -196,6 +196,46 @@ skip_title_patterns = ["^AD:", "^Promo\\s"]
 - AI 判定为 `skip` 的文章会追加一条 `category=skip` 的 annotation；渲染每日页、feed JSON 和 Range 用的 Markdown 副本时会隐藏它，archive 本身仍保留。
 - feed header 里的 title/site 是历史值；`src.render` 默认用 `feeds.toml` 当前配置覆盖显示，不回写 append-only 的 JSONL。新文章用新配置，历史归档记录保留历史元数据。
 
+## Feed 汇总页
+
+`src.render` 会额外生成一个派生的 Feed 汇总页（不修改 `archive/` / `feeds/` / `data` 分支）：
+
+```text
+_site/feeds-summary.html      搜索、筛选、排序的表格页面
+_site/feed-summary.json       页面数据（也可供其他程序读取）
+_site/assets/feed-summary.js  前端脚本（原生 JS，无外部依赖）
+```
+
+数据来源与口径：
+
+- `feeds.toml`：标题、分类、站点、RSS 地址、`skip`、`priority`
+- `feed_state.json`：`disabled` / `disabled_reason` / `error_kind`、失败次数、`last_ok`、`is_aggregator`
+- `feeds/*.jsonl`：每源文章数、7d/30d 篇数、隐藏文章数、最早/最晚发布时间、作者、文章链接域名
+- `archive/` 正文：按 prose 字符数启发式判断全文/摘要（阈值 500，与质量审计一致）
+- 可选 `.whois-cache.json`：站点域名注册时间 / 年龄；共享托管平台单独标记，不当作博客年龄
+
+页面字段包括：
+
+- 状态：手动 `skip`、自动 disabled + 原因、失败中、从未抓取；同时汇总全站文章数、去重数、可见/隐藏数
+- 文章量：总篇数、近 7/30 天、隐藏数、已知最早文章时间、估算每月篇数（`归档篇数 / 最早文章至今月数`，不足 1 个月按 1 个月计）
+- 全文 RSS：全文 / 混合 / 摘要 / 样本不足 / 未知（按正文长度分布 + `no_full_text` 禁用状态推断）
+- 多作者：已知作者数；只统计 feed 实际暴露的 `author`，缺失显示 Unknown（TODO：更完整的作者采集）
+- 聚合源：`feed_state.is_aggregator` + 文章外链域名占比
+- RSS 地址与文章地址：分别展示 RSS 地址、站点地址、文章主域名，以及是否同域/跨域比例
+- 域名年龄：已知 / Unknown（TODO：等 WHOIS 缓存补齐）/ 共享托管
+- favicon：Google S2（`https://www.google.com/s2/favicons?domain=...`），加载失败时保留首字母兜底
+
+域名年龄与 `collect.yml` 的衔接：
+
+- `collect.yml` 渲染前 restore 前缀为 `whois-cache-` 的 Actions cache（`domain-audit.yml` 保存），用
+  `--whois-cache .whois-cache.json` 传给 `src.render`；缓存不存在时页面正常渲染，年龄显示 Unknown。
+- `domain-audit.yml` 每周额外运行 `src.domain_audit --feeds-config feeds.toml --site-domain-limit 150`，
+  优先查询未查询过 / 最久未更新的配置站点域名，逐步补齐 1900+ 源的 WHOIS 缓存；
+  共享托管后缀直接缓存为 `skipped`，不发网络请求。
+- 本地预览：先运行 fetch/或已有 `feeds/`、`archive/`、`feed_state.json`，再
+  `python -m src.render --site _site --archive archive --feeds feeds --feed-config feeds.toml --feed-state feed_state.json --whois-cache .whois-cache.json`
+  （后三个参数有同名默认值；`--whois-cache ''` 可关闭）。
+
 ## 分支模型
 
 只有两个长期分支：
