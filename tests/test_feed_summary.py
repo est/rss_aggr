@@ -251,6 +251,8 @@ def test_build_feed_summary_derives_all_metrics(tmp_path):
     assert alpha["is_aggregator"] is False
     assert alpha["cross_domain"] is False
     assert alpha["external_link_ratio"] == 0.0
+    assert alpha["sample_article_link"] == "https://alpha.example/post-4"
+    assert alpha["article_link_prefix"] == "https://alpha.example/post-"
     assert alpha["domain_age_status"] == "known"
     assert alpha["domain_age_years"] and alpha["domain_age_years"] > 10
     assert alpha["favicon_url"].startswith("https://www.google.com/s2/favicons?domain=alpha.example")
@@ -271,6 +273,7 @@ def test_build_feed_summary_derives_all_metrics(tmp_path):
     assert gamma["is_aggregator"] is True
     assert gamma["cross_domain"] is True
     assert gamma["external_link_ratio"] == 1.0
+    assert gamma["article_link_prefix"] == "https://other.example/"
     assert gamma["author_count"] == 1
     assert gamma["multi_author"] is False
     assert gamma["domain_age_status"] == "shared"
@@ -318,6 +321,9 @@ def test_render_site_writes_summary_page_and_index_link(tmp_path):
     assert "feed-summary.json" in script_text
     assert "sortDir" in script_text
     assert "safeUrl" in script_text
+    assert "articleLinkLabel" in script_text
+    assert 'el("div", null, link)' not in script_text
+    assert 'el("div", null, site)' not in script_text
 
 
 def test_render_site_summary_degrades_with_missing_inputs(tmp_path):

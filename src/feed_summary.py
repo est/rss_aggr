@@ -301,6 +301,19 @@ def _load_indexes(feeds_dir: Path) -> list[dict]:
     return indexes
 
 
+def _longest_common_prefix(values: list[str]) -> str:
+    """Longest character prefix shared by all non-empty values."""
+    items = [value for value in values if value]
+    if not items:
+        return ""
+    shortest = min(items)
+    longest = max(items)
+    for index, char in enumerate(shortest):
+        if char != longest[index]:
+            return shortest[:index]
+    return shortest
+
+
 def _classify_full_text(article_count: int, body_chars: list[int], state: dict) -> str:
     reason = _text(state.get("disabled_reason")).lower()
     error_kind = _text(state.get("error_kind")).lower()
@@ -372,6 +385,7 @@ def _build_index_stats(
     published: list[datetime] = []
     authors: set[str] = set()
     domains: Counter = Counter()
+    links: list[str] = []
     body_chars: list[int] = []
     latest_link = ""
     latest_link_dt: datetime | None = None
@@ -396,6 +410,7 @@ def _build_index_stats(
             authors.add(author.casefold())
         link = _text(record.get("link")).strip()
         if link:
+            links.append(link)
             domain = domain_from_url(link)
             if domain:
                 domains[domain] += 1
@@ -457,6 +472,7 @@ def _build_index_stats(
         "external_link_ratio": external_ratio,
         "cross_domain": (external > 0) if feed_domain and matched else None,
         "sample_article_link": latest_link,
+        "article_link_prefix": _longest_common_prefix(links),
         "full_text": _classify_full_text(articles, body_chars, state),
     }
 
@@ -804,6 +820,20 @@ tbody tr:last-child td { border-bottom: 0; }
 }
 .favicon img { position: absolute; inset: 0; width: 20px; height: 20px; }
 .sub { color: var(--muted); font-size: 0.78rem; line-height: 1.35; overflow-wrap: anywhere; }
+.article-link {
+  display: block;
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.site-link {
+  display: block;
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .badge {
   display: inline-block;
   padding: 0.08rem 0.42rem;
@@ -1155,13 +1185,37 @@ SUMMARY_JS = r"""(() => {
       const siteHref = safeUrl(row.site_url, location.href);
       if (siteHref) {
         const shownSite = row.site_url.replace(/^https?:\/\//i, "");
-        const site = el("a", "sub", shownSite);
+        const site = el("a", "sub site-link", shownSite);
         site.href = siteHref;
         site.title = row.site_url;
-        td.append(el("div", null, site));
+        const siteLine = el("div");
+        siteLine.append(site);
+        td.append(siteLine);
       }
     }
     return td;
+  };
+
+  const articleLinkLabel = (row) => {
+    const full = row.sample_article_link || "";
+    if (!full) return "";
+    const stripOrigin = (value) => String(value).replace(/^https?:\/\/[^/]+/i, "");
+    const path = stripOrigin(full);
+    const prefixPath = stripOrigin(row.article_link_prefix || "");
+    // Drop the directory prefix shared by every article link in this feed;
+    // the full URL stays in the link title and the rest is ellipsized by CSS.
+    const dirEnd = prefixPath.lastIndexOf("/");
+    const commonDir = dirEnd >= 0 ? prefixPath.slice(0, dirEnd + 1) : "";
+    if (
+      prefixPath.length < path.length &&
+      commonDir.length > 1 &&
+      commonDir.length < path.length &&
+      path.startsWith(commonDir)
+    ) {
+      const rest = path.slice(commonDir.length).replace(/^\/+/, "");
+      if (rest) return `…/${rest}`;
+    }
+    return path || full;
   };
 
   const articleLinksCell = (row) => {
@@ -1182,10 +1236,12 @@ SUMMARY_JS = r"""(() => {
     if (bits.length) td.append(el("div", "sub", bits.join(" · ")));
     const sample = safeUrl(row.sample_article_link, location.href);
     if (sample) {
-      const link = el("a", "sub", "latest article link");
+      const link = el("a", "sub article-link", articleLinkLabel(row));
       link.href = sample;
       link.title = row.sample_article_link;
-      td.append(el("div", null, link));
+      const linkLine = el("div");
+      linkLine.append(link);
+      td.append(linkLine);
     }
     return td;
   };

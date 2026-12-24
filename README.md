@@ -221,7 +221,7 @@ _site/assets/feed-summary.js  前端脚本（原生 JS，无外部依赖）
 - 全文 RSS：全文 / 混合 / 摘要 / 样本不足 / 未知（按正文长度分布 + `no_full_text` 禁用状态推断）
 - 多作者：已知作者数；只统计 feed 实际暴露的 `author`，缺失显示 Unknown（TODO：更完整的作者采集）
 - 聚合源：`feed_state.is_aggregator` + 文章外链域名占比
-- RSS 地址与文章地址：分别展示 RSS 地址、站点地址、文章主域名，以及是否同域/跨域比例
+- RSS 地址与文章地址：分别展示 RSS 地址、站点地址、文章主域名，以及是否同域/跨域比例；文章链接按同源最长公共前缀压缩并加省略号，完整地址保留在链接 `title` 中
 - 域名年龄：已知 / Unknown（TODO：等 WHOIS 缓存补齐）/ 共享托管
 - favicon：Google S2（`https://www.google.com/s2/favicons?domain=...`），加载失败时保留首字母兜底
 
