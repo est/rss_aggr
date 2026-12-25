@@ -237,6 +237,8 @@ def test_build_feed_summary_derives_all_metrics(tmp_path):
     assert totals["domain_age_known_feeds"] == 1
     assert totals["domain_age_shared_feeds"] == 1
     assert totals["domain_age_unknown_feeds"] == 2
+    assert totals["birthday_known_feeds"] == 0
+    assert totals["birthday_high_confidence_feeds"] == 0
 
     alpha = rows["Alpha Blog"]
     assert alpha["articles"] == 4
@@ -257,6 +259,8 @@ def test_build_feed_summary_derives_all_metrics(tmp_path):
     assert alpha["domain_age_years"] and alpha["domain_age_years"] > 10
     assert alpha["favicon_url"].startswith("https://www.google.com/s2/favicons?domain=alpha.example")
     assert alpha["per_feed_href"].startswith("feeds/")
+    assert alpha["blog_birthday"] is None
+    assert alpha["blog_birthday_years"] is None
 
     beta = rows["Beta Skipped"]
     assert beta["status"] == "manual_skip"
@@ -285,9 +289,114 @@ def test_build_feed_summary_derives_all_metrics(tmp_path):
     assert delta["articles"] == 0
 
 
+def test_build_feed_summary_matches_birthdays_and_degrades_on_bad_file(tmp_path):
+    config = _write_config(tmp_path)
+    alpha_meta, gamma_meta, state_path, cache_path = _seed(tmp_path)
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    birthdays = tmp_path / "blog_birthdays.json"
+    birthdays.write_text(
+        json.dumps(
+            {
+                "v": 1,
+                "generated_at": "2026-05-01T00:00:00Z",
+                "sites": 10,
+                "found": 2,
+                "results": [
+                    {
+                        "site": "https://www.alpha.example",
+                        "host": "www.ALPHA.example.",
+                        "birthday": "2020-06-15",
+                        "confidence": "high",
+                        "method": "wp_rest",
+                        "evidence_url": "https://alpha.example/wp-json/wp/v2/posts?per_page=1",
+                        "evidence_detail": "oldest post",
+                        "checked_at": "2026-05-01T00:00:00Z",
+                    },
+                    {
+                        "site": "https://gamma.github.io",
+                        "host": "www.gamma.github.io",
+                        "birthday": "2025-05-01",
+                        "confidence": "low",
+                        "method": "sitemap_lastmod",
+                        "evidence_url": "",
+                        "evidence_detail": "varied lastmod",
+                        "checked_at": "2026-05-01T00:00:00Z",
+                    },
+                    {"site": "https://bad.example", "host": "bad.example", "birthday": ""},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    data = build_feed_summary(
+        config,
+        tmp_path / "feeds",
+        archive_dir=tmp_path / "archive",
+        feed_state=state_path,
+        whois_cache=cache_path,
+        birthdays=birthdays,
+        now=now,
+    )
+    rows = {row["title"]: row for row in data["feeds"]}
+    totals = data["totals"]
+    assert totals["birthday_known_feeds"] == 2
+    assert totals["birthday_high_confidence_feeds"] == 1
+    assert totals["birthday_medium_confidence_feeds"] == 0
+    assert totals["birthday_low_confidence_feeds"] == 1
+
+    alpha = rows["Alpha Blog"]
+    assert alpha["blog_birthday"] == "2020-06-15"
+    assert alpha["blog_birthday_confidence"] == "high"
+    assert alpha["blog_birthday_method"] == "wp_rest"
+    assert alpha["blog_birthday_years"] == 6.0
+    assert alpha["blog_birthday_evidence_url"].startswith("https://alpha.example/wp-json/")
+    assert alpha["blog_birthday_evidence_detail"] == "oldest post"
+    assert alpha["blog_birthday_checked_at"] == "2026-05-01T00:00:00Z"
+
+    gamma = rows["Gamma Aggregator"]
+    assert gamma["blog_birthday"] == "2025-05-01"
+    assert gamma["blog_birthday_years"] == 1.1
+    assert gamma["blog_birthday_confidence"] == "low"
+    assert rows["Beta Skipped"]["blog_birthday"] is None
+    assert rows["Delta Never"]["blog_birthday"] is None
+
+    birthdays.write_text("{broken", encoding="utf-8")
+    degraded = build_feed_summary(
+        config,
+        tmp_path / "feeds",
+        archive_dir=tmp_path / "archive",
+        feed_state=state_path,
+        whois_cache=cache_path,
+        birthdays=birthdays,
+        now=now,
+    )
+    assert degraded["totals"]["birthday_known_feeds"] == 0
+    assert all(row["blog_birthday"] is None for row in degraded["feeds"])
+
+
 def test_render_site_writes_summary_page_and_index_link(tmp_path):
     config = _write_config(tmp_path)
     _alpha_meta, _gamma_meta, state_path, cache_path = _seed(tmp_path)
+    birthdays = tmp_path / "blog_birthdays.json"
+    birthdays.write_text(
+        json.dumps(
+            {
+                "v": 1,
+                "results": [
+                    {
+                        "host": "alpha.example",
+                        "birthday": "2020-06-15",
+                        "confidence": "high",
+                        "method": "wp_rest",
+                        "evidence_url": "https://alpha.example/post-1",
+                        "evidence_detail": "oldest post",
+                        "checked_at": "2026-05-01T00:00:00Z",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
     site = tmp_path / "_site"
     summary = render_site(
         site,
@@ -296,6 +405,7 @@ def test_render_site_writes_summary_page_and_index_link(tmp_path):
         feed_config=config,
         feed_state=state_path,
         whois_cache=cache_path,
+        birthdays=birthdays,
     )
     assert summary["feeds"] == 2
     page = site / "feeds-summary.html"
@@ -312,16 +422,23 @@ def test_render_site_writes_summary_page_and_index_link(tmp_path):
     assert 'id="search"' in page_html
     assert 'id="feed-table"' in page_html
     assert "Google S2" in page_html
+    assert "Blog birthday" in page_html
+    assert "blog_birthday" in page_html
 
     data = json.loads(data_path.read_text(encoding="utf-8"))
     assert len(data["feeds"]) == 4
     assert data["totals"]["configured_feeds"] == 4
+    assert data["totals"]["birthday_known_feeds"] == 1
+    alpha_row = next(row for row in data["feeds"] if row["title"] == "Alpha Blog")
+    assert alpha_row["blog_birthday"] == "2020-06-15"
     script_text = script.read_text(encoding="utf-8")
     assert script_text.startswith("(() => {")
     assert "feed-summary.json" in script_text
     assert "sortDir" in script_text
     assert "safeUrl" in script_text
     assert "articleLinkLabel" in script_text
+    assert "birthdayCell" in script_text
+    assert "birthday_known" in script_text
     assert 'el("div", null, link)' not in script_text
     assert 'el("div", null, site)' not in script_text
 

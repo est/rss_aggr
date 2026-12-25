@@ -690,7 +690,8 @@ jobs:
           python -m src.render --site _site --archive archive --feeds feeds \
             --base-url "$PAGES_BASE_URL" \
             --feed-state feed_state.json \
-            --whois-cache .whois-cache.json
+            --whois-cache .whois-cache.json \
+            --birthdays blog_birthdays.json
 
       # Run the contract check before publishing health so health.json
       # reflects the final check/violations. continue-on-error keeps the

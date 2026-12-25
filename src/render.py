@@ -1380,6 +1380,7 @@ def render_site(
     feed_config: str | Path | None = None,
     feed_state: str | Path | None = None,
     whois_cache: str | Path | None = None,
+    birthdays: str | Path | None = "blog_birthdays.json",
 ) -> dict:
     """Render all pages and JSON Feeds; return a small deterministic summary."""
     site_dir = Path(site)
@@ -1457,6 +1458,7 @@ def render_site(
         archive_dir=archive_dir,
         feed_state=feed_state,
         whois_cache=whois_cache,
+        birthdays=birthdays,
         output_ids={feed.feed_id: feed.output_id for feed in feed_indexes},
     )
     write_feed_summary(site_dir, summary_data)
@@ -1495,6 +1497,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=".whois-cache.json",
         help="optional WHOIS cache for domain ages ('' disables)",
     )
+    parser.add_argument(
+        "--birthdays",
+        default="blog_birthdays.json",
+        help="optional compact blog-birthday probe results ('' disables)",
+    )
     return parser
 
 
@@ -1508,6 +1515,7 @@ def main(argv: list[str] | None = None) -> int:
         feed_config=args.feed_config or None,
         feed_state=args.feed_state or None,
         whois_cache=args.whois_cache or None,
+        birthdays=args.birthdays or None,
     )
     print(
         f"Rendered {_plural(summary['days'], 'day')}, "

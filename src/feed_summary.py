@@ -8,6 +8,8 @@ Everything on this page is derived from existing workspace artifacts:
   publication dates
 * ``archive/`` for prose length heuristics (full-text vs excerpt)
 * optional ``.whois-cache.json`` for domain registration ages
+* optional ``blog_birthdays.json`` for earliest attested post dates
+  (blog birthdays) probed from site content
 
 Missing inputs degrade gracefully: unknown values are shown as unknown and
 the page still renders.  No network access is performed here.
@@ -372,6 +374,84 @@ def _domain_age_info(
     return info
 
 
+def _host_key(host) -> str:
+    normalized = _text(host).strip().rstrip(".").lower()
+    if normalized.startswith("www."):
+        normalized = normalized[4:]
+    return normalized
+
+
+def _url_host(value) -> str:
+    raw = _text(value).strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = "https://" + raw
+    try:
+        return (urlsplit(raw).hostname or "").rstrip(".").lower()
+    except ValueError:
+        return ""
+
+
+def _load_birthdays(path: str | Path | None) -> dict[str, dict]:
+    """Load compact blog-birthday probe results keyed by normalized host."""
+    if not path:
+        return {}
+    target = Path(path)
+    if not target.is_file():
+        return {}
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        return {}
+    by_host: dict[str, dict] = {}
+    for item in data["results"]:
+        if not isinstance(item, dict):
+            continue
+        host = _host_key(item.get("host"))
+        birthday = _text(item.get("birthday")).strip()
+        if not host or not birthday:
+            continue
+        by_host.setdefault(host, item)
+    return by_host
+
+
+def _birthday_info(
+    site_domain: str,
+    feed_domain: str,
+    birthdays: dict[str, dict],
+    now: datetime,
+) -> dict:
+    info = {
+        "blog_birthday": None,
+        "blog_birthday_confidence": None,
+        "blog_birthday_method": None,
+        "blog_birthday_years": None,
+        "blog_birthday_evidence_url": "",
+        "blog_birthday_evidence_detail": "",
+        "blog_birthday_checked_at": "",
+    }
+    entry = birthdays.get(_host_key(site_domain)) or birthdays.get(_host_key(feed_domain))
+    if not entry:
+        return info
+    birthday = _text(entry.get("birthday")).strip()
+    if not birthday:
+        return info
+    info["blog_birthday"] = birthday
+    info["blog_birthday_confidence"] = _text(entry.get("confidence")).strip() or None
+    info["blog_birthday_method"] = _text(entry.get("method")).strip() or None
+    info["blog_birthday_evidence_url"] = _text(entry.get("evidence_url")).strip()
+    info["blog_birthday_evidence_detail"] = _text(entry.get("evidence_detail")).strip()
+    info["blog_birthday_checked_at"] = _text(entry.get("checked_at")).strip()
+    birthday_dt = _parse_dt(birthday)
+    if birthday_dt is not None:
+        days = max((now - birthday_dt).total_seconds() / 86400.0, 0.0)
+        info["blog_birthday_years"] = round(days / 365.25, 1)
+    return info
+
+
 def _build_index_stats(
     records: list[dict],
     archive_root: Path,
@@ -496,6 +576,7 @@ def build_feed_summary(
     archive_dir: str | Path = "archive",
     feed_state: str | Path | None = "feed_state.json",
     whois_cache: str | Path | None = ".whois-cache.json",
+    birthdays: str | Path | None = "blog_birthdays.json",
     output_ids: dict[str, str] | None = None,
     now: datetime | str | None = None,
 ) -> dict:
@@ -516,6 +597,7 @@ def build_feed_summary(
     feeds_path = Path(feeds_dir)
     output_ids = output_ids or {}
     cache = load_cache(whois_cache) if whois_cache else {"v": 1, "domains": {}}
+    birthday_by_host = _load_birthdays(birthdays)
     state_feeds = _load_state_feeds(feed_state)
     state_by_canonical: dict[str, dict] = {}
     for url, info in state_feeds.items():
@@ -567,6 +649,12 @@ def build_feed_summary(
             stats_records, archive_root, now_dt, feed_domain, files_cache, state
         )
         age_info = _domain_age_info(site_domain, cache, now_dt)
+        birthday_info = _birthday_info(
+            _url_host(site_url) or site_domain,
+            _url_host(feed_url) or feed_domain,
+            birthday_by_host,
+            now_dt,
+        )
         output_id = output_ids.get(feed_id) if index else ""
         if index and not output_id:
             output_id = _slug(feed_id, _slug(index["stem"]))
@@ -603,6 +691,7 @@ def build_feed_summary(
         }
         row.update(stats)
         row.update(age_info)
+        row.update(birthday_info)
         return row
 
     for entry in configured:
@@ -649,6 +738,16 @@ def build_feed_summary(
         ),
         "domain_age_unknown_feeds": sum(
             1 for row in rows if row["domain_age_status"] in {"unknown", "error", "no_domain"}
+        ),
+        "birthday_known_feeds": sum(1 for row in rows if row["blog_birthday"]),
+        "birthday_high_confidence_feeds": sum(
+            1 for row in rows if row["blog_birthday_confidence"] == "high"
+        ),
+        "birthday_medium_confidence_feeds": sum(
+            1 for row in rows if row["blog_birthday_confidence"] == "medium"
+        ),
+        "birthday_low_confidence_feeds": sum(
+            1 for row in rows if row["blog_birthday_confidence"] == "low"
         ),
     }
     # Global unique articles (GUID when present, otherwise link or archive identity).
@@ -892,6 +991,7 @@ SUMMARY_JS = r"""(() => {
     ["cross_domain", "Cross-domain links"],
     ["age_known", "Domain age known"],
     ["age_unknown", "Domain age TODO"],
+    ["birthday_known", "Birthday known"],
   ];
   let activeFilter = "all";
   let sortKey = "articles";
@@ -953,6 +1053,7 @@ SUMMARY_JS = r"""(() => {
     articles: (row) => Number(row.articles || 0),
     posts_per_month: (row) => (row.posts_per_month == null ? null : Number(row.posts_per_month)),
     earliest_published: (row) => parseTime(row.earliest_published),
+    blog_birthday: (row) => parseTime(row.blog_birthday),
     domain_age_years: (row) => (row.domain_age_status === "known" ? Number(row.domain_age_years) : null),
     full_text: (row) => FULLTEXT_RANK[row.full_text] ?? 9,
     author_count: (row) => (row.author_count > 0 ? Number(row.author_count) : null),
@@ -976,6 +1077,7 @@ SUMMARY_JS = r"""(() => {
       case "cross_domain": return row.cross_domain === true;
       case "age_known": return row.domain_age_status === "known";
       case "age_unknown": return ["unknown", "error", "no_domain"].includes(row.domain_age_status);
+      case "birthday_known": return Boolean(row.blog_birthday);
       default: return true;
     }
   };
@@ -995,6 +1097,7 @@ SUMMARY_JS = r"""(() => {
       ["Hidden articles", totals.hidden_articles],
       ["Aggregators", totals.aggregator_feeds],
       ["Domain age known", `${totals.domain_age_known_feeds} / ${totals.feed_rows}`],
+      ["Birthday known", `${totals.birthday_known_feeds} / ${totals.feed_rows}`],
     ];
     const frag = document.createDocumentFragment();
     for (const [label, value] of cards) {
@@ -1020,6 +1123,7 @@ SUMMARY_JS = r"""(() => {
       cross_domain: totals.cross_domain_feeds,
       age_known: totals.domain_age_known_feeds,
       age_unknown: totals.domain_age_unknown_feeds,
+      birthday_known: totals.birthday_known_feeds,
     };
     const frag = document.createDocumentFragment();
     for (const [key, label] of FILTERS) {
@@ -1268,6 +1372,36 @@ SUMMARY_JS = r"""(() => {
     return td;
   };
 
+  const birthdayCell = (row) => {
+    const td = el("td", "nowrap");
+    if (!row.blog_birthday) {
+      td.append(el("div", "sub", "—"));
+      return td;
+    }
+    const dateNode = el("div", null, fmtDate(row.blog_birthday));
+    dateNode.title = row.blog_birthday;
+    td.append(dateNode);
+    const bits = [];
+    if (row.blog_birthday_years != null) bits.push(`~${row.blog_birthday_years}y`);
+    if (row.blog_birthday_confidence) bits.push(row.blog_birthday_confidence);
+    if (row.blog_birthday_method) bits.push(row.blog_birthday_method);
+    if (bits.length) td.append(el("div", "sub", bits.join(" · ")));
+    const evidenceHref = safeUrl(row.blog_birthday_evidence_url, location.href);
+    if (evidenceHref) {
+      const link = el("a", "sub", "evidence");
+      link.href = evidenceHref;
+      link.title = row.blog_birthday_evidence_detail || row.blog_birthday_evidence_url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      td.append(link);
+    } else if (row.blog_birthday_evidence_detail) {
+      const detail = el("div", "sub", row.blog_birthday_evidence_detail);
+      detail.title = row.blog_birthday_evidence_detail;
+      td.append(detail);
+    }
+    return td;
+  };
+
   const lastOkCell = (row) => {
     const td = el("td", "nowrap");
     if (row.last_ok) {
@@ -1325,7 +1459,7 @@ SUMMARY_JS = r"""(() => {
     if (!rows.length) {
       const tr = el("tr");
       const td = el("td", "empty", "No matching feeds.");
-      td.colSpan = 12;
+      td.colSpan = 13;
       tr.append(td);
       frag.append(tr);
     }
@@ -1337,6 +1471,7 @@ SUMMARY_JS = r"""(() => {
         countCell(row),
         monthlyCell(row),
         earliestCell(row),
+        birthdayCell(row),
         domainAgeCell(row),
         fullTextCell(row),
         authorsCell(row),
@@ -1367,7 +1502,7 @@ SUMMARY_JS = r"""(() => {
           sortDir = -sortDir;
         } else {
           sortKey = key;
-          const numeric = new Set(["articles", "posts_per_month", "earliest_published", "domain_age_years", "author_count", "last_ok", "external_link_ratio"]);
+          const numeric = new Set(["articles", "posts_per_month", "earliest_published", "blog_birthday", "domain_age_years", "author_count", "last_ok", "external_link_ratio"]);
           sortDir = numeric.has(key) ? -1 : 1;
         }
         renderRows();
@@ -1393,7 +1528,7 @@ SUMMARY_JS = r"""(() => {
     tbody.replaceChildren();
     const tr = document.createElement("tr");
     const td = el("td", "empty", `Could not load feed-summary.json: ${error.message}`);
-    td.colSpan = 12;
+    td.colSpan = 13;
     tr.append(td);
     tbody.append(tr);
   });
@@ -1408,6 +1543,7 @@ def _render_summary_html() -> str:
         ("articles", "Articles"),
         ("posts_per_month", "Posts / month"),
         ("earliest_published", "Earliest article"),
+        ("blog_birthday", "Blog birthday"),
         ("domain_age_years", "Domain age"),
         ("full_text", "Full text"),
         ("author_count", "Multiple authors"),
@@ -1440,7 +1576,8 @@ def _render_summary_html() -> str:
         "<header>\n"
         "<h1>Feed Summary</h1>\n"
         '<p class="meta">Derived from feeds.toml, feed_state.json, feeds/*.jsonl, '
-        "archive content and optional WHOIS cache. Click a column header to sort.</p>\n"
+        "archive content, optional WHOIS cache and optional blog birthday probe "
+        "results. Click a column header to sort.</p>\n"
         "</header>\n"
         '<section id="overview" class="cards" aria-label="Overview"></section>\n'
         '<section class="controls" aria-label="Search and filters">\n'
@@ -1466,6 +1603,11 @@ def _render_summary_html() -> str:
         "(TODO: richer author capture).</li>\n"
         "<li><strong>Posts / month</strong> approximates archived articles divided by "
         "months since the earliest known article (minimum one month).</li>\n"
+        "<li><strong>Blog birthday</strong> is the earliest attested post date "
+        "found by the read-only site probe (publisher API, dated sitemap URL, "
+        "verified lastmod or archive listing), not WHOIS registration. "
+        "Confidence high/medium/low reflects the evidence type; — means not "
+        "resolved or no dated evidence was found.</li>\n"
         "<li><strong>Domain age</strong> comes only from the shared WHOIS cache; "
         "Unknown means not queried yet (TODO: weekly domain audit backfills site "
         "domains gradually). Shared hosting platforms are excluded.</li>\n"

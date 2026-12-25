@@ -213,11 +213,14 @@ _site/assets/feed-summary.js  前端脚本（原生 JS，无外部依赖）
 - `feeds/*.jsonl`：每源文章数、7d/30d 篇数、隐藏文章数、最早/最晚发布时间、作者、文章链接域名
 - `archive/` 正文：按 prose 字符数启发式判断全文/摘要（阈值 500，与质量审计一致）
 - 可选 `.whois-cache.json`：站点域名注册时间 / 年龄；共享托管平台单独标记，不当作博客年龄
+- 可选 `blog_birthdays.json`：只读站点探测得到的「最早可考文章日期」（博客生日）、置信度、方法、证据链接
 
 页面字段包括：
 
 - 状态：手动 `skip`、自动 disabled + 原因、失败中、从未抓取；同时汇总全站文章数、去重数、可见/隐藏数
 - 文章量：总篇数、近 7/30 天、隐藏数、已知最早文章时间、估算每月篇数（`归档篇数 / 最早文章至今月数`，不足 1 个月按 1 个月计）
+- 博客生日：站点探测得到的已知最早文章日期、约合年数、置信度（high / medium / low）、方法名与证据链接；可用「Birthday known」筛选。
+  这是内容证据（发布者 API、带日期的 sitemap、验证过的 lastmod、归档列表），不是 WHOIS 注册时间；详见 `docs/blog-birthday.md`
 - 全文 RSS：全文 / 混合 / 摘要 / 样本不足 / 未知（按正文长度分布 + `no_full_text` 禁用状态推断）
 - 多作者：已知作者数；只统计 feed 实际暴露的 `author`，缺失显示 Unknown（TODO：更完整的作者采集）
 - 聚合源：`feed_state.is_aggregator` + 文章外链域名占比
@@ -233,8 +236,15 @@ _site/assets/feed-summary.js  前端脚本（原生 JS，无外部依赖）
   优先查询未查询过 / 最久未更新的配置站点域名，逐步补齐 1900+ 源的 WHOIS 缓存；
   共享托管后缀直接缓存为 `skipped`，不发网络请求。
 - 本地预览：先运行 fetch/或已有 `feeds/`、`archive/`、`feed_state.json`，再
-  `python -m src.render --site _site --archive archive --feeds feeds --feed-config feeds.toml --feed-state feed_state.json --whois-cache .whois-cache.json`
-  （后三个参数有同名默认值；`--whois-cache ''` 可关闭）。
+  `python -m src.render --site _site --archive archive --feeds feeds --feed-config feeds.toml --feed-state feed_state.json --whois-cache .whois-cache.json --birthdays blog_birthdays.json`
+  （后四个参数有同名默认值；`--whois-cache ''` / `--birthdays ''` 可关闭）。
+
+博客生日数据与 `collect.yml` 的衔接：
+
+- 探测是独立的只读步骤，不在每轮采集中执行；结果压缩后提交为 `blog_birthdays.json`，由 `src.render` 直接读取。
+- 需要刷新时本地运行（只发 GET/HEAD，不写 archive/data）：
+  `python -m src.blog_birthday --feeds-config feeds.toml --workers 24 --timeout 5 --out /tmp/birthdays.md --json-out /tmp/birthdays.json --compact-out blog_birthdays.json`
+- 文件缺失或格式错误时页面正常渲染，博客生日列显示 `—`；未解析的站点不写入该文件。
 
 ## 分支模型
 
