@@ -374,6 +374,100 @@ def test_build_feed_summary_matches_birthdays_and_degrades_on_bad_file(tmp_path)
     assert all(row["blog_birthday"] is None for row in degraded["feeds"])
 
 
+def test_multi_blog_domain_hides_whois_age_without_deleting_cache(tmp_path):
+    config = tmp_path / "feeds.toml"
+    config.write_text(
+        "\n".join(
+            [
+                "[[category]]",
+                'name = "Blogs"',
+                "",
+                "[[category.feed]]",
+                'title = "EU One"',
+                'url = "https://one.eu.org/feed.xml"',
+                'site = "https://one.eu.org"',
+                "",
+                "[[category.feed]]",
+                'title = "EU Two"',
+                'url = "https://two.eu.org/atom.xml"',
+                'site = "https://two.eu.org"',
+                "",
+                "[[category.feed]]",
+                'title = "Single Main"',
+                'url = "https://single.example/feed.xml"',
+                'site = "https://single.example"',
+                "",
+                "[[category.feed]]",
+                'title = "Single WWW"',
+                'url = "https://www.single.example/atom.xml"',
+                'site = "https://www.single.example"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    cache_path = tmp_path / ".whois-cache.json"
+    cache_text = json.dumps(
+        {
+            "v": 1,
+            "domains": {
+                "eu.org": {
+                    "domain": "eu.org",
+                    "status": "ok",
+                    "created": "1995-01-01",
+                    "source": "whois",
+                    "error": "",
+                    "checked_at": "2026-01-01T00:00:00Z",
+                },
+                "single.example": {
+                    "domain": "single.example",
+                    "status": "ok",
+                    "created": "2010-01-01",
+                    "source": "whois",
+                    "error": "",
+                    "checked_at": "2026-01-01T00:00:00Z",
+                },
+            },
+        }
+    )
+    cache_path.write_text(cache_text, encoding="utf-8")
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    data = build_feed_summary(
+        config,
+        tmp_path / "feeds",
+        archive_dir=tmp_path / "archive",
+        feed_state=None,
+        whois_cache=cache_path,
+        birthdays=None,
+        now=now,
+    )
+    rows = {row["title"]: row for row in data["feeds"]}
+    totals = data["totals"]
+    assert totals["feed_rows"] == 4
+    assert totals["domain_age_multi_blog_feeds"] == 2
+    assert totals["domain_age_known_feeds"] == 2
+    assert totals["domain_age_unknown_feeds"] == 0
+
+    for title in ("EU One", "EU Two"):
+        row = rows[title]
+        assert row["site_domain"] == "eu.org"
+        assert row["domain_age_status"] == "multi_blog"
+        assert row["domain_age_years"] is None
+        assert row["domain_age_days"] is None
+        assert row["domain_created"] is None
+        assert row["domain_age_source"] is None
+        assert row["multi_blog_domain"] is True
+        assert row["shared_hosting"] is False
+
+    for title in ("Single Main", "Single WWW"):
+        row = rows[title]
+        assert row["domain_age_status"] == "known"
+        assert row["domain_age_years"] and row["domain_age_years"] > 10
+        assert row["multi_blog_domain"] is False
+
+    assert cache_path.read_text(encoding="utf-8") == cache_text
+
+
 def test_render_site_writes_summary_page_and_index_link(tmp_path):
     config = _write_config(tmp_path)
     _alpha_meta, _gamma_meta, state_path, cache_path = _seed(tmp_path)
@@ -439,6 +533,7 @@ def test_render_site_writes_summary_page_and_index_link(tmp_path):
     assert "articleLinkLabel" in script_text
     assert "birthdayCell" in script_text
     assert "birthday_known" in script_text
+    assert "multi_blog" in script_text
     assert 'el("div", null, link)' not in script_text
     assert 'el("div", null, site)' not in script_text
 

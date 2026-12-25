@@ -548,6 +548,9 @@ gh cache delete <cache-id>   # 只删除旧的 rss-runtime-* cache
   里缓存失败结果 1 天；网络恢复后下次自动重试。
 - `github.io`、`pages.dev` 等共享托管后缀会标记 `shared_hosting=true`，
   不计入年龄分桶和相关性的 `n`，避免拿平台注册时间当博客年龄。
+- 多个独立博客共用一个注册域名时（典型如 `*.eu.org`、`*.sol.build`），Feed 汇总页会显示
+  `Shared domain` 并隐藏该域名的 WHOIS 年龄，避免把共享域名注册时间误当成自己的建站时间；
+  `.whois-cache.json` 里的已有数据不删除，只影响页面展示。
 - 想本地复现：检出 `data` 分支后运行
   `python -m src.domain_audit --archive <data>/archive --feeds <data>/feeds --cache .whois-cache.json --out domain-audit.md --json-out domain-audit.json`；
   没有网络时加 `--offline` 只用已有缓存。

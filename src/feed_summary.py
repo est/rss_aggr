@@ -346,6 +346,7 @@ def _domain_age_info(
         "domain_age_source": None,
         "domain_age_error": "",
         "shared_hosting": False,
+        "multi_blog_domain": False,
     }
     if not domain:
         info["domain_age_status"] = "no_domain"
@@ -391,6 +392,44 @@ def _url_host(value) -> str:
         return (urlsplit(raw).hostname or "").rstrip(".").lower()
     except ValueError:
         return ""
+
+
+def _suppress_multi_blog_domain_ages(rows: list[dict]) -> None:
+    """Hide WHOIS ages for domains shared by multiple distinct site hosts.
+
+    Free subdomain providers such as ``eu.org`` (and multi-blog setups like
+    ``*.sol.build``) map many independent blogs to one registrable domain.
+    The cached WHOIS record is left untouched, but showing it as a blog's age
+    is misleading, so the row becomes ``domain_age_status="multi_blog"``.
+    Duplicate feeds for the same site host (with or without ``www.``) do not
+    count as multiple blogs.
+    """
+    hosts_by_domain: dict[str, set[str]] = {}
+    for row in rows:
+        domain = _text(row.get("site_domain")).strip()
+        if not domain:
+            continue
+        host = _host_key(
+            _url_host(row.get("site_url")) or _url_host(row.get("feed_url"))
+        )
+        hosts_by_domain.setdefault(domain, set()).add(host or domain)
+    shared_domains = {
+        domain for domain, hosts in hosts_by_domain.items() if len(hosts) > 1
+    }
+    if not shared_domains:
+        return
+    for row in rows:
+        if row.get("site_domain") not in shared_domains:
+            continue
+        if row.get("domain_age_status") == "shared":
+            continue
+        row["domain_age_status"] = "multi_blog"
+        row["domain_age_days"] = None
+        row["domain_age_years"] = None
+        row["domain_created"] = None
+        row["domain_age_source"] = None
+        row["domain_age_error"] = ""
+        row["multi_blog_domain"] = True
 
 
 def _load_birthdays(path: str | Path | None) -> dict[str, dict]:
@@ -712,6 +751,7 @@ def build_feed_summary(
         rows.append(make_row(None, index))
 
     rows.sort(key=lambda row: (row["title"].casefold(), row["feed_id"]))
+    _suppress_multi_blog_domain_ages(rows)
     status_counts = Counter(row["status"] for row in rows)
     totals = {
         "feed_rows": len(rows),
@@ -735,6 +775,9 @@ def build_feed_summary(
         ),
         "domain_age_shared_feeds": sum(
             1 for row in rows if row["domain_age_status"] == "shared"
+        ),
+        "domain_age_multi_blog_feeds": sum(
+            1 for row in rows if row["domain_age_status"] == "multi_blog"
         ),
         "domain_age_unknown_feeds": sum(
             1 for row in rows if row["domain_age_status"] in {"unknown", "error", "no_domain"}
@@ -1235,6 +1278,9 @@ SUMMARY_JS = r"""(() => {
     } else if (row.domain_age_status === "shared") {
       td.append(badge("Shared hosting", "neutral"));
       td.append(el("div", "sub", "platform age ignored"));
+    } else if (row.domain_age_status === "multi_blog") {
+      td.append(badge("Shared domain", "neutral"));
+      td.append(el("div", "sub", "multiple blogs; WHOIS age hidden"));
     } else if (row.domain_age_status === "error") {
       td.append(badge("Lookup error", "warn"));
       if (row.domain_age_error) {
@@ -1610,7 +1656,9 @@ def _render_summary_html() -> str:
         "resolved or no dated evidence was found.</li>\n"
         "<li><strong>Domain age</strong> comes only from the shared WHOIS cache; "
         "Unknown means not queried yet (TODO: weekly domain audit backfills site "
-        "domains gradually). Shared hosting platforms are excluded.</li>\n"
+        "domains gradually). Shared hosting platforms and domains used by "
+        "multiple distinct blog sites (e.g. eu.org subdomains) hide the WHOIS "
+        "age; the cache itself is kept.</li>\n"
         "<li><strong>Aggregator</strong> uses the is_aggregator flag from feed_state; "
         "article-link domain statistics are shown alongside it.</li>\n"
         "<li><strong>Favicons</strong> are loaded from Google S2; if unavailable the "
