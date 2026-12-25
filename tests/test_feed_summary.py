@@ -534,6 +534,9 @@ def test_render_site_writes_summary_page_and_index_link(tmp_path):
     assert "birthdayCell" in script_text
     assert "birthday_known" in script_text
     assert "multi_blog" in script_text
+    assert "Domain age:" in script_text
+    assert "WHOIS age hidden" in script_text
+    assert "platform age ignored" not in script_text
     assert 'el("div", null, link)' not in script_text
     assert 'el("div", null, site)' not in script_text
 

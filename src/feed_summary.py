@@ -1269,28 +1269,31 @@ SUMMARY_JS = r"""(() => {
 
   const domainAgeCell = (row) => {
     const td = el("td", "nowrap");
+    const setTitle = (node, text) => {
+      if (!text) return node;
+      node.title = text;
+      td.title = text;
+      return node;
+    };
     if (row.domain_age_status === "known") {
-      td.append(el("div", null, row.domain_age_years != null ? `${row.domain_age_years}y` : "known"));
       const bits = [];
       if (row.domain_created) bits.push(`since ${row.domain_created}`);
       if (row.domain_age_source) bits.push(row.domain_age_source);
-      td.append(el("div", "sub", bits.join(" · ")));
+      const detail = bits.join(" · ");
+      td.append(
+        setTitle(
+          el("div", null, row.domain_age_years != null ? `${row.domain_age_years}y` : "known"),
+          detail ? `Domain age: ${detail}` : "Domain age known",
+        ),
+      );
     } else if (row.domain_age_status === "shared") {
-      td.append(badge("Shared hosting", "neutral"));
-      td.append(el("div", "sub", "platform age ignored"));
+      td.append(setTitle(badge("Shared hosting", "neutral"), "Shared hosting platform: WHOIS age ignored"));
     } else if (row.domain_age_status === "multi_blog") {
-      td.append(badge("Shared domain", "neutral"));
-      td.append(el("div", "sub", "multiple blogs; WHOIS age hidden"));
+      td.append(setTitle(badge("Shared domain", "neutral"), "Multiple blogs share this domain; WHOIS age hidden"));
     } else if (row.domain_age_status === "error") {
-      td.append(badge("Lookup error", "warn"));
-      if (row.domain_age_error) {
-        const err = el("div", "sub", row.domain_age_error);
-        err.title = row.domain_age_error;
-        td.append(err);
-      }
+      td.append(setTitle(badge("Lookup error", "warn"), row.domain_age_error || "WHOIS lookup error"));
     } else {
-      td.append(badge("Unknown", "neutral"));
-      td.append(el("div", "sub", "TODO: not in WHOIS cache"));
+      td.append(setTitle(badge("Unknown", "neutral"), "TODO: not in WHOIS cache"));
     }
     return td;
   };
