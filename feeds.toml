@@ -4142,6 +4142,7 @@ site = "https://www.sumi233.top"
 title = "謝懿Shine©的AI博客"
 url = "https://xieyi.org/rss.xml"
 site = "https://xieyi.org"
+skip = true
 
 [[category.feed]]
 title = "Fgaoxing的博客"
@@ -8056,6 +8057,7 @@ site = "https://dailyminz.org"
 title = "Shine的AI博客"
 url = "https://blog.fuxieyi.top/rss.xml"
 site = "https://blog.fuxieyi.top/"
+skip = true
 
 [[category.feed]]
 title = "NBlog"
@@ -9261,6 +9263,7 @@ title = "听说了吗？· AI 解读站"
 url = "https://anymesgs.com/rss.xml"
 site = "https://anymesgs.com/"
 priority = 10
+skip = true
 
 [[category.feed]]
 title = "灿若繁星"
@@ -9583,6 +9586,7 @@ title = "AI 冲浪指南"
 url = "https://aisurf.cc/rss.xml"
 site = "https://aisurf.cc"
 priority = 10
+skip = true
 
 [[category.feed]]
 title = "Off-Beat"
@@ -9690,6 +9694,7 @@ title = "AI 冲浪指南"
 url = "https://aikits.cc/rss.xml"
 site = "https://aikits.cc"
 priority = 10
+skip = true
 
 [[category.feed]]
 title = "Evan Windproof"
@@ -9734,6 +9739,7 @@ title = "坐看云起时 · GitHub 开源情报局"
 url = "https://www.dot1q.cn/feed.xml"
 site = "https://www.dot1q.cn/"
 priority = 10
+skip = true
 
 [[category.feed]]
 title = "极客沙盒 Apple Lab"
